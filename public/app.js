@@ -125,7 +125,7 @@ function discardDemo() {
 
 function learnedDemoAction(observation) {
   if (demoMemory.length < 12) return null;
-  const candidates = [];
+  const nearest = [];
   for (let i = Math.max(0, demoMemory.length - 5000); i < demoMemory.length; i += 1) {
     const sample = demoMemory[i];
     let d = 0;
@@ -133,11 +133,12 @@ function learnedDemoAction(observation) {
       const delta = observation[j] - sample.o[j];
       d += delta * delta * (j < 4 ? 1.3 : 1);
     }
-    candidates.push({ d, a: sample.a });
+    if (d > 1.7) continue;
+    nearest.push({ d, a: sample.a });
+    nearest.sort((a, b) => a.d - b.d);
+    if (nearest.length > 7) nearest.pop();
   }
-  candidates.sort((a, b) => a.d - b.d);
-  const nearest = candidates.slice(0, 7);
-  if (!nearest.length || nearest[0].d > 1.7) return null;
+  if (!nearest.length) return null;
   const weights = nearest.map(x => 1 / (0.025 + x.d));
   const total = weights.reduce((a, b) => a + b, 0);
   const vote = [0, 0, 0];
@@ -399,9 +400,9 @@ function decide(self, ball, opponent, teamId) {
 
   const move = direction(self.pos, target, 2.2);
   let finalAction = { dx: move.dx, dy: move.dy, kick, mode };
-  if (opponent) {
+  if (opponent && ballDist < 105 && demoMemory.length >= 12) {
     const learned = learnedDemoAction(demoObservation(opponent, ball, self, teamId === RED ? BLUE : RED));
-    if (learned && ballDist < 105) {
+    if (learned) {
       finalAction = { dx: learned.dx, dy: learned.dy, kick: learned.kick || kick, mode: "positive-demo-imitation" };
     }
   }
