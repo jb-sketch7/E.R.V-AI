@@ -488,8 +488,7 @@ function controlBot(currentRoom) {
     const opponentDisc = enemy ? currentRoom.getPlayerDisc(enemy.id, true) : null;
     const opponent = opponentDisc?.pos && opponentDisc?.speed ? opponentDisc : null;
     if (opponent) {
-      const enemyPlayer = enemy;
-      if (demoRecording) captureHumanDemo(currentRoom, self, ball, enemyPlayer);
+      captureHumanDemo(currentRoom, self, ball, enemy);
     }
     const action = decide(self, ball, opponent, me.team.id);
     const key = API.Utils.keyState(action.dx, action.dy, action.kick);
@@ -582,8 +581,9 @@ async function joinRoom(event) {
           joinHandle = null;
           tickCounter = 0;
           lastKey = -1;
-          demoRecording = false;
           demoBuffer = [];
+          demoPending = [];
+          previousDemoBallSpeed = null;
           updateDemoStatus();
           botMemory = { stuckTicks: 0, cornerTicks: 0, cornerSide: 1, cornerPhase: 0, lastX: 0, lastY: 0, lastKickTick: -99, lastMode: "start" };
           joinedRoom.onGameTick = () => controlBot(joinedRoom);
