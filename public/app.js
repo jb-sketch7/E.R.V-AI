@@ -90,40 +90,133 @@ function direction(from, to, deadzone = 9) {
   };
 }
 
+function clamp(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+
+function predictBall(ball, ticks, bounds = { x: 390, y: 180 }) {
+  // Short-horizon prediction with wall reflections and HaxBall-like drag.
+  let x = ball.pos.x;
+  let y = ball.pos.y;
+  let vx = ball.speed.x;
+  let vy = ball.speed.y;
+  for (let i = 0; i < ticks; i += 1) {
+    x += vx;
+    y += vy;
+    if (Math.abs(y) > bounds.y) {
+      y = Math.sign(y) * bounds.y;
+      vy *= -0.82;
+    }
+    if (Math.abs(x) > bounds.x) {
+      x = Math.sign(x) * bounds.x;
+      vx *= -0.82;
+    }
+    vx *= 0.985;
+    vy *= 0.985;
+  }
+  return { x, y };
+}
+
 function predictIntercept(self, ball, opponent) {
-  const horizons = [2, 4, 6, 8, 10, 12, 16, 20];
-  const playerSpeed = 5;
+  const horizons = [1, 2, 3, 4, 6, 8, 10, 13, 16];
+  const playerSpeed = 5.2;
   let best = { x: ball.pos.x, y: ball.pos.y };
   let bestCost = Infinity;
 
   for (const ticks of horizons) {
-    const target = {
-      x: ball.pos.x + ball.speed.x * ticks,
-      y: ball.pos.y + ball.speed.y * ticks
-    };
-    const selfDistance = distance(self.pos, target);
-    const opponentDistance = distance(opponent.pos, target);
-    const reachGap = Math.max(0, selfDistance - playerSpeed * ticks);
-    const racePenalty = opponentDistance < selfDistance ? (selfDistance - opponentDistance) * 0.18 : 0;
-    const cost = reachGap + racePenalty + ticks * 0.12;
+    const point = predictBall(ball, ticks);
+    const selfDistance = distance(self.pos, point);
+    const opponentDistance = distance(opponent.pos, point);
+    const reachable = playerSpeed * ticks + Math.min(18, distance(self.pos, ball.pos) * 0.06);
+    const reachGap = Math.max(0, selfDistance - reachable);
+    const racePenalty = opponentDistance < selfDistance
+      ? (selfDistance - opponentDistance) * 0.34
+      : 0;
+    const velocityPenalty = Math.max(0, (self.speed.x * (self.pos.x - point.x) +
+      self.speed.y * (self.pos.y - point.y)) * 0.035);
+    const cost = reachGap + racePenalty + velocityPenalty + ticks * 0.06;
     if (cost < bestCost) {
       bestCost = cost;
-      best = target;
+      best = point;
     }
   }
   return best;
 }
 
-function decide(self, ball, opponent) {
+function decide(self, ball, opponent, teamId) {
+  const attackDir = teamId === RED ? 1 : -1;
+  const ownGoalX = -attackDir * 370;
+  const enemyGoalX = attackDir * 370;
   const ownDistance = distance(self.pos, ball.pos);
   const opponentBallDistance = distance(opponent.pos, ball.pos);
-  const target = opponentBallDistance < 52 && ownDistance > opponentBallDistance + 5
-    ? { x: opponent.pos.x + opponent.speed.x * 3, y: opponent.pos.y + opponent.speed.y * 3 }
-    : predictIntercept(self, ball, opponent);
-  const move = direction(self.pos, target);
-  return { dx: move.dx, dy: move.dy, kick: ownDistance < 34 };
-}
+  const opponentHasControl = opponentBallDistance < 52 &&
+    opponentBallDistance + 7 < ownDistance;
 
+  let target;
+  let kick = false;
+
+  // Defensive rule: stay goal-side of the attacker, between them and our net.
+  // This prevents ERV from trailing the opponent or leaving a clear lane to goal.
+  if (opponentHasControl) {
+    const leadX = clamp(opponent.pos.x + attackDir * 58, -335, 335);
+    const predictedOpponent = {
+      x: opponent.pos.x + opponent.speed.x * 4,
+      y: opponent.pos.y + opponent.speed.y * 4
+    };
+    const ballLaneY = clamp(
+      ball.pos.y + (predictedOpponent.y - ball.pos.y) * 0.18,
+      -145,
+      145
+    );
+    target = {
+      x: clamp(leadX + (predictedOpponent.x - opponent.pos.x) * 0.45, -340, 340),
+      y: clamp(ballLaneY, -150, 150)
+    };
+    // If the attacker is already past ERV, recover goal-side immediately.
+    const goalSide = (self.pos.x - opponent.pos.x) * attackDir;
+    if (goalSide < 8) {
+      target.x = clamp(opponent.pos.x + attackDir * 72, -340, 340);
+    }
+  } else if (ownDistance > 40) {
+    // Intercept the future ball position, not its current coordinates.
+    const intercept = predictIntercept(self, ball, opponent);
+    target = {
+      x: clamp(intercept.x - attackDir * 25, -350, 350),
+      y: clamp(intercept.y, -155, 155)
+    };
+  } else {
+    // In possession: get behind the ball on the side away from the enemy goal,
+    // so the next touch travels forward instead of toward our own net.
+    const defenderOffset = opponent.pos.y >= ball.pos.y ? -1 : 1;
+    const shotY = clamp(defenderOffset * 27, -34, 34);
+    target = {
+      x: clamp(ball.pos.x - attackDir * 31, -350, 350),
+      y: clamp(ball.pos.y + shotY * 0.42, -155, 155)
+    };
+
+    const ballAhead = (ball.pos.x - self.pos.x) * attackDir > 1;
+    const distanceToEnemyGoal = Math.abs(enemyGoalX - ball.pos.x);
+    const opponentBlocksLane =
+      Math.abs(opponent.pos.y - shotY) < 23 &&
+      Math.abs(opponent.pos.x - ball.pos.x) < 105;
+    const inShootingRange = distanceToEnemyGoal < 285;
+    const closeControl = ownDistance < 34;
+
+    // Shoot only when ERV is behind the ball and a lane is available.
+    // Aim toward the open side of the goal mouth, not through the defender.
+    if (closeControl && ballAhead && inShootingRange && !opponentBlocksLane) {
+      kick = true;
+      target = {
+        x: clamp(ball.pos.x - attackDir * 22, -350, 350),
+        y: clamp(ball.pos.y + shotY * 0.5, -155, 155)
+      };
+    }
+  }
+
+  // Fast reaction: movement is recomputed on every game tick.
+  const move = direction(self.pos, target, 5);
+  return { dx: move.dx, dy: move.dy, kick };
+}
 function chooseTeamForBot(currentRoom) {
   const myId = currentRoom.currentPlayerId;
   const otherPlayers = (currentRoom.players || []).filter((p) => p.id !== myId && p.team?.id > 0);
@@ -164,9 +257,7 @@ function controlBot(currentRoom) {
     }
 
     tickCounter += 1;
-    if (tickCounter % 2 !== 0) return;
-
-    currentRoom.extrapolate(20);
+    currentRoom.extrapolate(12);
     const self = currentRoom.getPlayerDisc(currentRoom.currentPlayerId, true);
     const ball = currentRoom.getBall(true);
     const enemy = (currentRoom.players || []).find((p) =>
@@ -177,7 +268,7 @@ function controlBot(currentRoom) {
     const opponent = currentRoom.getPlayerDisc(enemy.id, true);
     if (!opponent?.pos || !opponent?.speed) return;
 
-    const action = decide(self, ball, opponent);
+    const action = decide(self, ball, opponent, me.team.id);
     const key = API.Utils.keyState(action.dx, action.dy, action.kick);
     if (key !== lastKey) {
       currentRoom.setKeyState(key);
