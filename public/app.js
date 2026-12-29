@@ -149,53 +149,62 @@ function decide(self, ball, opponent, teamId) {
   const enemyGoalX = attackDir * 370;
   const ownDistance = distance(self.pos, ball.pos);
   const opponentBallDistance = distance(opponent.pos, ball.pos);
-  const opponentHasControl = opponentBallDistance < 58 &&
-    opponentBallDistance + 3 < ownDistance;
+  const opponentHasBall = opponentBallDistance < 54 &&
+    opponentBallDistance + 5 < ownDistance;
+  const selfHasBall = ownDistance < 43 &&
+    (ownDistance <= opponentBallDistance + 5);
 
   let target;
   let kick = false;
 
-  if (opponentHasControl) {
-    // Interpose on the straight path from the attacker to our goal.
-    const gx = ownGoalX - opponent.pos.x;
-    const gy = -opponent.pos.y;
+  if (opponentHasBall) {
+    // Aggressive, goal-side body challenge: close the gap to the carrier
+    // while keeping ERV between the carrier and its own goal.
+    const predicted = {
+      x: opponent.pos.x + opponent.speed.x * 2.2,
+      y: opponent.pos.y + opponent.speed.y * 2.2
+    };
+    const gx = ownGoalX - predicted.x;
+    const gy = -predicted.y;
     const length = Math.max(1, Math.hypot(gx, gy));
     target = {
-      x: clamp(opponent.pos.x + gx / length * 72, -345, 345),
-      y: clamp(opponent.pos.y + gy / length * 72, -155, 155)
+      x: clamp(predicted.x + gx / length * 19, -350, 350),
+      y: clamp(predicted.y + gy / length * 19, -160, 160)
     };
-    // If the ball is closer than the attacker, challenge it instead of waiting.
-    if (ownDistance < opponentBallDistance + 24) {
-      const intercept = predictIntercept(self, ball, opponent);
-      target = { x: intercept.x, y: intercept.y };
+    // As soon as contact range is reached, keep pressing and contest the ball.
+    if (distance(self.pos, predicted) < 38) {
+      target = {
+        x: clamp(predicted.x + gx / length * 8, -350, 350),
+        y: clamp(predicted.y + gy / length * 8, -165, 165)
+      };
+      kick = ownDistance < 38;
     }
   } else {
     const intercept = predictIntercept(self, ball, opponent);
-    // Always close down the ball; don't abandon it to circle around the opponent.
-    if (ownDistance > 48) {
-      target = { x: intercept.x, y: intercept.y };
-    } else {
-      // Approach from behind the ball relative to the opponent's goal.
-      const side = opponent.pos.y >= ball.pos.y ? -1 : 1;
-      const behind = {
-        x: clamp(ball.pos.x - attackDir * 28, -350, 350),
-        y: clamp(ball.pos.y + side * 13, -155, 155)
+    if (!selfHasBall) {
+      // Chase the ball itself with a short prediction; do not drift away
+      // toward a speculative position or leave it unattended.
+      target = {
+        x: clamp(intercept.x, -355, 355),
+        y: clamp(intercept.y, -165, 165)
       };
-      target = behind;
-
-      const isBehindBall = (self.pos.x - ball.pos.x) * attackDir < -2;
-      const ballMovingForward = ball.speed.x * attackDir > -0.5;
-      const nearBall = ownDistance < 31;
-      const closeToGoal = Math.abs(enemyGoalX - ball.pos.x) < 310;
-      // Kick on contact from the goal-side of the ball. This avoids random
-      // backward taps while making ERV actually challenge and finish chances.
-      if (nearBall && isBehindBall && (ballMovingForward || closeToGoal)) {
-        kick = true;
-      }
+    } else {
+      // Close ball control: stay on its attacking side and move toward goal.
+      // Small offsets reduce wide turns that make the ball roll away.
+      const goalLaneY = clamp(-ball.pos.y * 0.22, -28, 28);
+      target = {
+        x: clamp(ball.pos.x - attackDir * 17, -355, 355),
+        y: clamp(ball.pos.y + goalLaneY, -165, 165)
+      };
+      const ballInFront = (ball.pos.x - self.pos.x) * attackDir > -4;
+      const withinControl = ownDistance < 34;
+      const goalIsAhead = (enemyGoalX - ball.pos.x) * attackDir > 0;
+      if (withinControl && ballInFront && goalIsAhead) kick = true;
     }
   }
 
-  const move = direction(self.pos, target, 3);
+  // Tight deadzone prevents rapid left/right/up/down flicker near the target.
+  const move = direction(self.pos, target, 7);
   return { dx: move.dx, dy: move.dy, kick };
 }
 function chooseTeamForBot(currentRoom) {
