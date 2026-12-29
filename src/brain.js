@@ -42,7 +42,7 @@ function neuralAction(observation, policy) {
   const x = argmax(linear(hidden, policy.head_x)) - 1;
   const y = argmax(linear(hidden, policy.head_y)) - 1;
   const kickIndex = argmax(linear(hidden, policy.head_k));
-  return { dx: x, dy: y, kick: kickIndex > 0, source: "neural" };
+  return { dx: x, dy: y, kick: kickIndex > 0 };
 }
 
 function buildObservation(self, ball, opponent, team, policy) {
@@ -66,18 +66,11 @@ function buildObservation(self, ball, opponent, team, policy) {
   ];
 }
 
-/*
- * Lightweight online interception controller. It leads the ball instead of
- * steering at its current coordinates. The horizons are candidate physics
- * ticks, not a claim of perfect long-range collision simulation; the trained
- * HaxballGym policy remains the primary decision-maker once available.
- */
 function predictIntercept(self, ball, opponent) {
   const horizons = [2, 4, 6, 8, 10, 12, 16, 20];
   const playerSpeedPerTick = 5.0;
   let best = { x: ball.pos.x, y: ball.pos.y };
   let bestCost = Number.POSITIVE_INFINITY;
-
   for (const ticks of horizons) {
     const point = {
       x: ball.pos.x + ball.speed.x * ticks,
@@ -99,9 +92,6 @@ function predictIntercept(self, ball, opponent) {
 function pressureTarget(self, ball, opponent) {
   const ownBallDistance = distance(self.pos, ball.pos);
   const opponentBallDistance = distance(opponent.pos, ball.pos);
-
-  // If the opponent is carrying or contesting the ball, attack their predicted
-  // position to win the physical duel instead of retreating to the goal line.
   if (opponentBallDistance < 48 && ownBallDistance > opponentBallDistance + 6) {
     return {
       x: opponent.pos.x + opponent.speed.x * 3,
@@ -114,7 +104,7 @@ function pressureTarget(self, ball, opponent) {
 class ErvBrain {
   constructor() {
     this.policy = null;
-    this.policySource = "heuristic baseline";
+    this.policySource = "predictive baseline";
     this.policyUpdatedAt = null;
   }
 
@@ -126,9 +116,8 @@ class ErvBrain {
       this.policyUpdatedAt = new Date().toISOString();
       return true;
     } catch {
-      // First deployment has no trained weights yet. Try the model registry.
+      // No local model on the first deployment.
     }
-
     const url = process.env.MODEL_URL || DEFAULT_MODEL_URL;
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(6000), cache: "no-store" });
@@ -151,14 +140,14 @@ class ErvBrain {
     const pressurePoint = pressureTarget(self, ball, opponent);
     const observation = buildObservation(self, ball, opponent, team, this.policy);
     const learned = neuralAction(observation, this.policy);
-
-    // Use the predictive controller for urgent interception and close pressure.
-    // On open play, the neural policy chooses the movement when a checkpoint exists.
     let movement;
+    let relativeX = false;
+
     if (ballDistance > 72 || distance(opponent.pos, ball.pos) < 48) {
       movement = vectorToAction(self.pos, pressurePoint);
     } else if (learned) {
       movement = { dx: learned.dx, dy: learned.dy };
+      relativeX = true;
     } else {
       movement = vectorToAction(self.pos, pressurePoint);
     }
@@ -168,6 +157,7 @@ class ErvBrain {
       dx: clamp(movement.dx, -1, 1),
       dy: clamp(movement.dy, -1, 1),
       kick,
+      relativeX,
       source: learned ? "neural + interception" : "predictive baseline"
     };
   }
