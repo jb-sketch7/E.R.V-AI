@@ -1,90 +1,126 @@
-const byId = (id) => document.getElementById(id);
-const setText = (id, value) => { const node = byId(id); if (node) node.textContent = value; };
+const $ = (id) => document.getElementById(id);
 
-async function requestJSON(url, options = {}) {
+async function api(url, options = {}) {
   const response = await fetch(url, {
     ...options,
     headers: { "Content-Type": "application/json", ...(options.headers || {}) }
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok && !data.error) data.error = "La solicitud no se pudo completar.";
+  if (!response.ok) throw new Error(data.error || "No se pudo completar la solicitud.");
   return data;
 }
 
+function setMessage(message, bad = false) {
+  $("roomMessage").textContent = message || "";
+  $("roomMessage").classList.toggle("error", bad);
+}
+
 function paintStatus(room) {
-  const dot = byId("statusDot");
-  const state = room?.state || "offline";
   const labels = {
-    online: "Sala conectada",
-    connecting: "Conectando sala",
-    paused: "ERV pausado",
-    needs_token: "Falta configurar el token",
-    error: "Error de conexión",
-    offline: "Sala sin iniciar"
+    offline: "Desconectado",
+    authenticating: "Preparando conexión…",
+    connecting: "Conectando…",
+    online: "ERV está en la sala",
+    error: "Error de conexión"
   };
-  setText("statusText", labels[state] || state);
-  dot.classList.toggle("ok", state === "online");
-  dot.classList.toggle("bad", state === "error" || state === "needs_token");
-  setText("modelState", room?.policy?.ready ? "Checkpoint listo" : "Sin checkpoint");
-  setText("modelSource", room?.policy?.source || "Controlador predictivo inicial");
-  setText("neuralStatus", room?.policy?.ready ? "ACTIVO" : "PENDIENTE");
-  const message = room?.lastError || (room?.tokenConfigured ? "" : "Añade HEADLESS_TOKEN en Render para habilitar la sala.");
-  if (message) setText("roomMessage", message);
-  else if (room?.roomLink) {
-    const node = byId("roomMessage");
-    node.replaceChildren();
-    const anchor = document.createElement("a");
-    anchor.href = room.roomLink;
-    anchor.target = "_blank";
-    anchor.rel = "noreferrer";
-    anchor.textContent = "Abrir sala privada de ERV ↗";
-    anchor.style.color = "#d6eafa";
-    node.append(anchor);
-  } else {
-    setText("roomMessage", "");
+  const state = room?.state || "offline";
+  $("statusText").textContent = labels[state] || state;
+  $("statusDot").className = state === "online" ? "online" : state === "error" ? "error" : "";
+  $("joinButton").disabled = state === "connecting" || state === "authenticating";
+  $("leaveButton").disabled = state === "offline";
+  $("sendButton").disabled = state !== "online";
+  $("chatMessage").disabled = state !== "online";
+  if (state === "online") {
+    const identity = [room.playerName, room.avatar ? "avatar " + room.avatar : "", room.country?.toUpperCase()].filter(Boolean).join(" · ");
+    setMessage("Conectado a " + (room.roomName || "la sala") + (identity ? " — " + identity : ""));
+  } else if (state === "error" && room.lastError) {
+    setMessage(room.lastError, true);
   }
 }
 
 async function refresh() {
   try {
-    const data = await requestJSON("/api/status");
+    const data = await api("/api/status");
     paintStatus(data.room);
   } catch {
-    setText("statusText", "No se pudo consultar el servidor");
-    byId("statusDot").classList.add("bad");
+    $("statusText").textContent = "Servidor no disponible";
+    $("statusDot").className = "error";
   }
-  try {
-    const data = await requestJSON("/api/training");
-    if (data.available) {
-      const metrics = data.metrics || {};
-      setText("iterations", Number(metrics.iterations || 0).toLocaleString("es-AR"));
-      if (Number.isFinite(metrics.win_rate)) setText("winRate", (metrics.win_rate * 100).toFixed(1) + "%");
-      else if (Number.isFinite(metrics.net_goals)) setText("winRate", (metrics.net_goals > 0 ? "+" : "") + metrics.net_goals + " goles");
-      if (Number.isFinite(metrics.errors_recorded)) setText("errorCount", metrics.errors_recorded.toLocaleString("es-AR"));
-      setText("trainingState", "Evaluación publicada");
-      setText("trainingDetail", "Versión " + (metrics.version || "sin versión") + " · " + (metrics.stadium || "Classic") + " · 1v1");
-    }
-  } catch { /* Training is optional until its first workflow run. */ }
 }
 
-async function act(buttonId, endpoint, pending, fallback) {
-  const button = byId(buttonId);
+function logMessage(text, error = false) {
+  const row = document.createElement("div");
+  row.className = "chat-line" + (error ? " chat-error" : "");
+  const time = document.createElement("time");
+  time.textContent = new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" });
+  const body = document.createElement("span");
+  body.textContent = text;
+  row.append(time, body);
+  const log = $("chatLog");
+  if (log.querySelector(".muted")) log.replaceChildren();
+  log.append(row);
+  log.scrollTop = log.scrollHeight;
+}
+
+$("joinForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = $("joinButton");
   button.disabled = true;
-  const old = button.textContent;
-  button.textContent = pending;
+  button.textContent = "Conectando…";
+  setMessage("Preparando identidad y conexión con HaxBall…");
   try {
-    const result = await requestJSON(endpoint, { method: "POST", body: "{}" });
-    setText("roomMessage", result.message || result.error || fallback);
+    const result = await api("/api/room/join", {
+      method: "POST",
+      body: JSON.stringify({
+        roomLink: $("roomLink").value.trim(),
+        name: $("botName").value.trim(),
+        avatar: $("botAvatar").value.trim(),
+        country: $("botCountry").value,
+        password: $("roomPassword").value
+      })
+    });
+    setMessage(result.message || "Solicitud enviada.");
+    logMessage("ERV está intentando entrar a la sala.");
     await refresh();
   } catch (error) {
-    setText("roomMessage", error.message || fallback);
+    setMessage(error.message, true);
   } finally {
-    button.disabled = false;
-    button.textContent = old;
+    button.textContent = "Entrar con ERV →";
+    await refresh();
   }
-}
+});
 
-byId("startRoom").addEventListener("click", () => act("startRoom", "/api/room/start", "Iniciando…", "No se pudo iniciar."));
-byId("stopRoom").addEventListener("click", () => act("stopRoom", "/api/room/stop", "Pausando…", "No se pudo pausar."));
-setInterval(refresh, 15000);
+$("leaveButton").addEventListener("click", async () => {
+  $("leaveButton").disabled = true;
+  try {
+    const result = await api("/api/room/leave", { method: "POST", body: "{}" });
+    setMessage(result.message);
+    logMessage("ERV salió de la sala.");
+    await refresh();
+  } catch (error) {
+    setMessage(error.message, true);
+  }
+});
+
+$("chatForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = $("chatMessage");
+  const message = input.value.trim();
+  if (!message) return;
+  $("sendButton").disabled = true;
+  try {
+    const result = await api("/api/room/chat", {
+      method: "POST",
+      body: JSON.stringify({ message })
+    });
+    logMessage("ERV: " + result.text);
+    input.value = "";
+  } catch (error) {
+    logMessage(error.message, true);
+  } finally {
+    await refresh();
+  }
+});
+
 refresh();
+setInterval(refresh, 3000);
