@@ -214,11 +214,6 @@ async function joinRoom(event) {
     return;
   }
 
-  if (!API?.Room || !API?.Utils) {
-    setMessage("No se pudo cargar la biblioteca de HaxBall. Recargá la página e intentá otra vez.", true);
-    return;
-  }
-
   leaveRoom();
   const thisSession = ++sessionId;
   const name = $("botName").value.trim().slice(0, 25) || "ERV";
@@ -230,6 +225,8 @@ async function joinRoom(event) {
   setMessage("Generando identidad del jugador desde este navegador…");
 
   try {
+    await setStatus("Desconectado");
+setMessage("Pegá el enlace de una sala para conectar ERV.");
     const [, authObj] = await API.Utils.generateAuth();
     if (thisSession !== sessionId) return;
 
@@ -337,24 +334,38 @@ function sendChat(event) {
   }
 }
 
-function initializeHaxBall() {
-  try {
-    if (typeof window.abcHaxballAPI !== "function") {
-      throw new Error("No cargó la biblioteca de HaxBall (API).");
-    }
-    const socketProtocol = location.protocol === "https:" ? "wss:" : "ws:";
-    API = window.abcHaxballAPI(window, {
-      proxy: {
-        WebSocketUrl: socketProtocol + "//" + location.host + "/",
-        HttpUrl: location.origin + "/rs/"
-      }
-    });
-    setStatus("Desconectado");
-    setMessage("Pegá el enlace de una sala para conectar ERV.");
-  } catch (error) {
-    setStatus("Error al iniciar", "error");
-    setMessage(error.message || "No se pudo iniciar el cliente HaxBall.", true);
+async function initializeHaxBall() {
+  if (API?.Room && API?.Utils) return API;
+  if (typeof window.abcHaxballAPI !== "function") {
+    throw new Error("No cargó la biblioteca de HaxBall (API). Recargá la página.");
   }
+
+  // Match the previously working ERV browser client: wake the public
+  // node-haxball relay before creating the browser-side HaxBall API.
+  setMessage("Activando el servicio de conexión de HaxBall…");
+  const wakeController = new AbortController();
+  const wakeTimer = setTimeout(() => wakeController.abort(), 70000);
+  try {
+    await fetch("https://node-haxball.onrender.com/status", {
+      method: "GET",
+      mode: "no-cors",
+      cache: "no-store",
+      signal: wakeController.signal
+    });
+  } catch {
+    throw new Error("El servicio de conexión de HaxBall no respondió. Puede estar iniciándose; esperá un minuto y probá otra vez.");
+  } finally {
+    clearTimeout(wakeTimer);
+  }
+
+  API = window.abcHaxballAPI(window, {
+    proxy: {
+      WebSocketUrl: "wss://node-haxball.onrender.com/",
+      HttpUrl: "https://node-haxball.onrender.com/rs/"
+    },
+    stunServer: "stun:stun.cloudflare.com:3478"
+  });
+  return API;
 }
 
 $("joinForm").addEventListener("submit", joinRoom);
