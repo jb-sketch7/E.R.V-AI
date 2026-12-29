@@ -145,66 +145,75 @@ function predictIntercept(self, ball, opponent) {
 
 function decide(self, ball, opponent, teamId) {
   const attackDir = teamId === RED ? 1 : -1;
-  const ownGoalX = -attackDir * 370;
+  const ownGoal = { x: -attackDir * 370, y: 0 };
   const enemyGoalX = attackDir * 370;
   const ownDistance = distance(self.pos, ball.pos);
   const opponentBallDistance = distance(opponent.pos, ball.pos);
-  const opponentHasBall = opponentBallDistance < 54 &&
-    opponentBallDistance + 5 < ownDistance;
-  const selfHasBall = ownDistance < 43 &&
-    (ownDistance <= opponentBallDistance + 5);
+  const opponentHasBall = opponentBallDistance < 58 &&
+    opponentBallDistance + 8 < ownDistance;
+  const ballThreateningOurHalf = ball.pos.x * attackDir < 105;
+  const opponentThreateningOurHalf = opponent.pos.x * attackDir < 65;
+  const shouldProtectGoal = opponentHasBall || ballThreateningOurHalf || opponentThreateningOurHalf;
 
   let target;
   let kick = false;
 
-  if (opponentHasBall) {
-    // Aggressive, goal-side body challenge: close the gap to the carrier
-    // while keeping ERV between the carrier and its own goal.
-    const predicted = {
-      x: opponent.pos.x + opponent.speed.x * 2.2,
-      y: opponent.pos.y + opponent.speed.y * 2.2
+  if (shouldProtectGoal) {
+    // First priority: occupy the corridor between the ball/carrier and our net.
+    // This remains active even when the opponent is not touching the ball,
+    // so a quick change of pace cannot pull ERV behind the attacker.
+    const threat = opponentHasBall ? {
+      x: opponent.pos.x + opponent.speed.x * 1.4,
+      y: opponent.pos.y + opponent.speed.y * 1.4
+    } : {
+      x: ball.pos.x + ball.speed.x * 1.8,
+      y: ball.pos.y + ball.speed.y * 1.8
     };
-    const gx = ownGoalX - predicted.x;
-    const gy = -predicted.y;
+    const gx = ownGoal.x - threat.x;
+    const gy = -threat.y;
     const length = Math.max(1, Math.hypot(gx, gy));
+    const guardDistance = opponentHasBall ? 26 : 58;
     target = {
-      x: clamp(predicted.x + gx / length * 19, -350, 350),
-      y: clamp(predicted.y + gy / length * 19, -160, 160)
+      x: clamp(threat.x + gx / length * guardDistance, -350, 350),
+      y: clamp(threat.y + gy / length * guardDistance, -165, 165)
     };
-    // As soon as contact range is reached, keep pressing and contest the ball.
-    if (distance(self.pos, predicted) < 38) {
+
+    // When close enough, step into the carrier's path to contest possession.
+    if (opponentHasBall && distance(self.pos, threat) < 52) {
+      const bodyGap = 15;
       target = {
-        x: clamp(predicted.x + gx / length * 8, -350, 350),
-        y: clamp(predicted.y + gy / length * 8, -165, 165)
+        x: clamp(threat.x + gx / length * bodyGap, -350, 350),
+        y: clamp(threat.y + gy / length * bodyGap, -165, 165)
       };
-      kick = ownDistance < 38;
+      kick = ownDistance < 36;
+    } else if (ownDistance < 34 && !opponentHasBall) {
+      // Clear/challenge only if the ball is actually within reach.
+      kick = true;
     }
   } else {
     const intercept = predictIntercept(self, ball, opponent);
-    if (!selfHasBall) {
-      // Chase the ball itself with a short prediction; do not drift away
-      // toward a speculative position or leave it unattended.
+    if (ownDistance > 42) {
       target = {
         x: clamp(intercept.x, -355, 355),
         y: clamp(intercept.y, -165, 165)
       };
     } else {
-      // Close ball control: stay on its attacking side and move toward goal.
-      // Small offsets reduce wide turns that make the ball roll away.
-      const goalLaneY = clamp(-ball.pos.y * 0.22, -28, 28);
+      // Carry forward with tiny corrections; no wide self-pass detours.
+      const forwardX = ball.pos.x - attackDir * 15;
+      const laneY = clamp(-ball.pos.y * 0.12, -16, 16);
       target = {
-        x: clamp(ball.pos.x - attackDir * 17, -355, 355),
-        y: clamp(ball.pos.y + goalLaneY, -165, 165)
+        x: clamp(forwardX, -355, 355),
+        y: clamp(ball.pos.y + laneY, -165, 165)
       };
-      const ballInFront = (ball.pos.x - self.pos.x) * attackDir > -4;
-      const withinControl = ownDistance < 34;
-      const goalIsAhead = (enemyGoalX - ball.pos.x) * attackDir > 0;
-      if (withinControl && ballInFront && goalIsAhead) kick = true;
+      const ballInFront = (ball.pos.x - self.pos.x) * attackDir > -5;
+      const nearBall = ownDistance < 32;
+      const goalAhead = (enemyGoalX - ball.pos.x) * attackDir > 0;
+      if (nearBall && ballInFront && goalAhead) kick = true;
     }
   }
 
-  // Tight deadzone prevents rapid left/right/up/down flicker near the target.
-  const move = direction(self.pos, target, 7);
+  // A slightly wider deadzone avoids direction flicker and unnecessary sliding.
+  const move = direction(self.pos, target, 8);
   return { dx: move.dx, dy: move.dy, kick };
 }
 function chooseTeamForBot(currentRoom) {
