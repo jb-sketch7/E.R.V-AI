@@ -483,7 +483,10 @@ async function joinRoom(event) {
           joinHandle = null;
           tickCounter = 0;
           lastKey = -1;
-          joinedRoom.onGameTick = () => controlBot(joinedRoom);\n          aiDirective = null;\n          aiLastError = "";\n          renderAiStatus();
+          joinedRoom.onGameTick = () => controlBot(joinedRoom);
+          aiDirective = null;
+          aiLastError = "";
+          renderAiStatus();
           setStatus("Conectado a la sala", "online");
           setMessage("ERV entró en " + (joinedRoom.name || "la sala") + ". Dejá esta pestaña abierta mientras juega.");
           logMessage("ERV se unió a " + (joinedRoom.name || "la sala") + ".");
@@ -583,7 +586,10 @@ async function initializeHaxBall() {
   return API;
 }
 
-loadAiTelemetry();\ncheckAiStatus();\nsetInterval(renderAiStatus, 2000);\n$("joinForm").addEventListener("submit", joinRoom);
+loadAiTelemetry();
+checkAiStatus();
+setInterval(renderAiStatus, 2000);
+$("joinForm").addEventListener("submit", joinRoom);
 $("leaveButton").addEventListener("click", leaveRoom);
 $("chatForm").addEventListener("submit", sendChat);
 initializeHaxBall();
