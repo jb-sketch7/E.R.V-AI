@@ -9,6 +9,13 @@ let sessionId = 0;
 let tickCounter = 0;
 let lastKey = -1;
 let lastChatAt = 0;
+let lastAiRequestAt = 0;
+let aiRequestPending = false;
+let aiDirective = null;
+let aiLastError = "";
+let aiTelemetry = { mistakes: 0, saves: 0, decisions: 0, events: [] };
+let previousPossession = false;
+let previousAiMode = "";
 
 function setMessage(message, bad = false) {
   $("roomMessage").textContent = message || "";
@@ -153,7 +160,9 @@ function decide(self, ball, opponent, teamId) {
     opponentBallDistance + 8 < ownDistance;
   const ballThreateningOurHalf = ball.pos.x * attackDir < 105;
   const opponentThreateningOurHalf = opponent.pos.x * attackDir < 65;
-  const shouldProtectGoal = opponentHasBall || ballThreateningOurHalf || opponentThreateningOurHalf;
+  const aiIntent = aiDirective && Date.now() - aiDirective.receivedAt < 6500 ? aiDirective.decision.intent : null;
+  const aiForcesDefense = aiIntent === "defend" || aiIntent === "press";
+  const shouldProtectGoal = aiForcesDefense || opponentHasBall || ballThreateningOurHalf || opponentThreateningOurHalf;
 
   let target;
   let kick = false;
@@ -216,6 +225,119 @@ function decide(self, ball, opponent, teamId) {
   const move = direction(self.pos, target, 8);
   return { dx: move.dx, dy: move.dy, kick };
 }
+function loadAiTelemetry() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("erv_ai_learning_v1") || "{}");
+    aiTelemetry = {
+      mistakes: Number(saved.mistakes) || 0,
+      saves: Number(saved.saves) || 0,
+      decisions: Number(saved.decisions) || 0,
+      events: Array.isArray(saved.events) ? saved.events.slice(-12) : []
+    };
+  } catch { /* Ignore corrupted local learning data. */ }
+}
+
+function recordAiEvent(type, detail) {
+  aiTelemetry[type] = (aiTelemetry[type] || 0) + 1;
+  aiTelemetry.events.push({ at: Date.now(), type, detail: String(detail || "").slice(0, 100) });
+  aiTelemetry.events = aiTelemetry.events.slice(-12);
+  try { localStorage.setItem("erv_ai_learning_v1", JSON.stringify(aiTelemetry)); } catch { /* Storage may be unavailable. */ }
+  renderAiStatus();
+}
+
+function renderAiStatus() {
+  const state = $("aiState");
+  if (!state) return;
+  if (aiDirective && Date.now() - aiDirective.receivedAt < 6500) {
+    const d = aiDirective.decision;
+    state.textContent = "Qwen activo · " + d.intent + " · " + Math.round(d.confidence * 100) + "%";
+    $("aiReason").textContent = d.reason + (d.coaching ? " — " + d.coaching : "");
+  } else if (aiLastError) {
+    state.textContent = "Qwen sin respuesta · motor local activo";
+    $("aiReason").textContent = aiLastError;
+  } else {
+    state.textContent = "Esperando análisis en vivo…";
+    $("aiReason").textContent = "El motor local mantiene el control mientras Qwen analiza la partida.";
+  }
+  $("aiStats").textContent = "Análisis: " + aiTelemetry.decisions + " · Correcciones registradas: " + aiTelemetry.mistakes + " · Recuperaciones: " + aiTelemetry.saves;
+}
+
+async function checkAiStatus() {
+  try {
+    const r = await fetch("/api/ai/status", { cache: "no-store" });
+    const data = await r.json();
+    if (!data.configured) {
+      aiLastError = "Falta QWEN_API_KEY en las variables de entorno de Render.";
+      renderAiStatus();
+    } else {
+      $("aiModel").textContent = "Modelo: " + data.model;
+    }
+  } catch {
+    aiLastError = "No se pudo comprobar la conexión con el servicio de IA.";
+    renderAiStatus();
+  }
+}
+
+function observeAndAskAI(currentRoom, self, ball, opponent, localAction, teamId) {
+  const now = Date.now();
+  const hasPossession = distance(self.pos, ball.pos) < 34;
+  if (previousPossession && !hasPossession && distance(opponent.pos, ball.pos) < 48) {
+    recordAiEvent("mistakes", "Pérdida de posesión bajo presión");
+  } else if (!previousPossession && hasPossession) {
+    recordAiEvent("saves", "Recuperación de la pelota");
+  }
+  previousPossession = hasPossession;
+
+  if (aiRequestPending || now - lastAiRequestAt < 1500) return;
+  lastAiRequestAt = now;
+  aiRequestPending = true;
+
+  const players = (currentRoom.players || []).filter(p => p.team?.id > 0).map(p => {
+    const disc = currentRoom.getPlayerDisc(p.id, true);
+    return disc?.pos && disc?.speed ? {
+      team: p.team.id === teamId ? "ours" : "opponent",
+      x: Math.round(disc.pos.x), y: Math.round(disc.pos.y),
+      vx: Number(disc.speed.x.toFixed(2)), vy: Number(disc.speed.y.toFixed(2))
+    } : null;
+  }).filter(Boolean);
+  const snapshot = {
+    game: "HaxBall 1v1",
+    tick: tickCounter,
+    side: teamId === RED ? "red" : "blue",
+    self: { x: Math.round(self.pos.x), y: Math.round(self.pos.y), vx: Number(self.speed.x.toFixed(2)), vy: Number(self.speed.y.toFixed(2)) },
+    ball: { x: Math.round(ball.pos.x), y: Math.round(ball.pos.y), vx: Number(ball.speed.x.toFixed(2)), vy: Number(ball.speed.y.toFixed(2)) },
+    opponent: { x: Math.round(opponent.pos.x), y: Math.round(opponent.pos.y), vx: Number(opponent.speed.x.toFixed(2)), vy: Number(opponent.speed.y.toFixed(2)) },
+    players,
+    localMotor: localAction,
+    currentDirective: aiDirective?.decision?.intent || "none",
+    recentLearning: { mistakes: aiTelemetry.mistakes, saves: aiTelemetry.saves, events: aiTelemetry.events.slice(-6) }
+  };
+
+  fetch("/api/ai/decision", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ snapshot }),
+    signal: AbortSignal.timeout(10500)
+  }).then(async response => {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Qwen HTTP " + response.status);
+    aiDirective = { decision: data.decision, receivedAt: Date.now() };
+    aiLastError = "";
+    aiTelemetry.decisions += 1;
+    try { localStorage.setItem("erv_ai_learning_v1", JSON.stringify(aiTelemetry)); } catch { /* Ignore. */ }
+    if (previousAiMode && previousAiMode !== data.decision.intent) {
+      recordAiEvent("mistakes", "Cambio táctico: " + previousAiMode + " → " + data.decision.intent);
+    }
+    previousAiMode = data.decision.intent;
+    renderAiStatus();
+  }).catch(error => {
+    aiLastError = error.message || "Qwen no respondió.";
+    renderAiStatus();
+  }).finally(() => {
+    aiRequestPending = false;
+  });
+}
+
 function chooseTeamForBot(currentRoom) {
   const myId = currentRoom.currentPlayerId;
   const otherPlayers = (currentRoom.players || []).filter((p) => p.id !== myId && p.team?.id > 0);
@@ -268,6 +390,7 @@ function controlBot(currentRoom) {
     if (!opponent?.pos || !opponent?.speed) return;
 
     const action = decide(self, ball, opponent, me.team.id);
+    observeAndAskAI(currentRoom, self, ball, opponent, action, me.team.id);
     const key = API.Utils.keyState(action.dx, action.dy, action.kick);
     if (key !== lastKey) {
       currentRoom.setKeyState(key);
@@ -358,7 +481,7 @@ async function joinRoom(event) {
           joinHandle = null;
           tickCounter = 0;
           lastKey = -1;
-          joinedRoom.onGameTick = () => controlBot(joinedRoom);
+          joinedRoom.onGameTick = () => controlBot(joinedRoom);\n          aiDirective = null;\n          aiLastError = "";\n          renderAiStatus();
           setStatus("Conectado a la sala", "online");
           setMessage("ERV entró en " + (joinedRoom.name || "la sala") + ". Dejá esta pestaña abierta mientras juega.");
           logMessage("ERV se unió a " + (joinedRoom.name || "la sala") + ".");
@@ -458,7 +581,7 @@ async function initializeHaxBall() {
   return API;
 }
 
-$("joinForm").addEventListener("submit", joinRoom);
+loadAiTelemetry();\ncheckAiStatus();\nsetInterval(renderAiStatus, 2000);\n$("joinForm").addEventListener("submit", joinRoom);
 $("leaveButton").addEventListener("click", leaveRoom);
 $("chatForm").addEventListener("submit", sendChat);
 initializeHaxBall();
