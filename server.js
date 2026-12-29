@@ -51,7 +51,86 @@ app.use(
   }
 );
 
-app.use(express.json({ limit: "16kb" }));
+app.use(express.json({ limit: "24kb" }));
+
+// Qwen stays server-side: never expose the API key to the browser.
+const aiRequestTimes = new Map();
+app.get("/api/ai/status", (_req, res) => {
+  res.json({
+    configured: Boolean(process.env.QWEN_API_KEY),
+    provider: "Qwen",
+    model: process.env.QWEN_MODEL || "qwen-plus",
+    mode: "live-tactical-observer"
+  });
+});
+
+app.post("/api/ai/decision", async (req, res) => {
+  const apiKey = process.env.QWEN_API_KEY;
+  if (!apiKey) return res.status(503).json({ error: "Falta configurar QWEN_API_KEY en Render." });
+
+  const now = Date.now();
+  const clientKey = req.ip || req.socket.remoteAddress || "unknown";
+  const previous = aiRequestTimes.get(clientKey) || 0;
+  if (now - previous < 850) return res.status(429).json({ error: "AI request rate limited." });
+  aiRequestTimes.set(clientKey, now);
+  if (aiRequestTimes.size > 500) {
+    for (const [key, time] of aiRequestTimes) if (now - time > 60000) aiRequestTimes.delete(key);
+  }
+
+  const snapshot = req.body?.snapshot;
+  if (!snapshot || typeof snapshot !== "object" || !snapshot.self || !snapshot.ball) {
+    return res.status(400).json({ error: "Invalid live game snapshot." });
+  }
+
+  const base = (process.env.QWEN_BASE_URL || "https://dashscope-intl.aliyuncs.com/compatible-mode/v1").replace(/\/+$/, "");
+  const model = process.env.QWEN_MODEL || "qwen-plus";
+  const system = [
+    "You are ERV, a specialist tactical decision assistant for HaxBall. Analyze each live snapshot like a replay frame.",
+    "Priorities, in order: protect own goal; stay goal-side of the opponent; challenge possession with controlled body positioning; intercept safely; retain close ball control; choose passes/shots only when supported by the snapshot.",
+    "Never recommend backing away while sliding, chasing so far that the goal is empty, or risky corner dribbles that lose possession. Do not invent unseen events.",
+    "Return ONLY a JSON object with keys: intent (defend|press|intercept|carry|escape|hold), risk (low|medium|high), confidence (number 0..1), reason (short string), coaching (short corrective instruction).",
+    "Use defend when goal coverage or goal-side position is the priority. Use press to challenge the carrier without opening the goal. Use intercept for a reachable loose ball. Use carry only when possession is controlled. Use escape only when trapped and a safe close-control exit exists. Use hold when no safe action is clear.",
+    "This is tactical guidance, not per-frame motor control. Be conservative and consistent."
+  ].join(" ");
+
+  try {
+    const response = await fetch(base + "/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: JSON.stringify(snapshot) }
+        ],
+        temperature: 0.15,
+        max_tokens: 220,
+        response_format: { type: "json_object" }
+      }),
+      signal: AbortSignal.timeout(9000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error("Qwen API error:", response.status, JSON.stringify(data).slice(0, 1000));
+      return res.status(502).json({ error: "Qwen API respondió con HTTP " + response.status + "." });
+    }
+    const raw = data.choices?.[0]?.message?.content;
+    let decision;
+    try { decision = JSON.parse(raw); }
+    catch { return res.status(502).json({ error: "Qwen devolvió una respuesta que no es JSON válido." }); }
+
+    const intents = ["defend", "press", "intercept", "carry", "escape", "hold"];
+    if (!intents.includes(decision.intent)) decision.intent = "hold";
+    if (!["low", "medium", "high"].includes(decision.risk)) decision.risk = "medium";
+    decision.confidence = Math.max(0, Math.min(1, Number(decision.confidence) || 0));
+    decision.reason = String(decision.reason || "Análisis táctico recibido.").slice(0, 180);
+    decision.coaching = String(decision.coaching || "").slice(0, 180);
+    res.json({ ok: true, model, decision, receivedAt: Date.now() });
+  } catch (error) {
+    console.error("Qwen request failed:", error.message || error);
+    res.status(502).json({ error: "No se pudo consultar Qwen: " + (error.name === "TimeoutError" ? "tiempo de espera agotado." : "falló la conexión.") });
+  }
+});
 
 app.get("/health", (_req, res) => {
   res.status(200).json({
