@@ -37,12 +37,19 @@ For a real HaxBall room, set HEADLESS_TOKEN in the environment (never commit it)
 
 ## Training
 
-    python -m pip install -e .
-    python trainer/train.py --iters 400 --envs 32 --stadium classic
-    python trainer/export_policy.py --checkpoint models/model.pt --out models/policy.json
-    python trainer/evaluate.py --checkpoint models/model.pt --games 256
+    python -m pip install "haxballgym==1.0.1" "numpy>=1.26"
+    python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+    python trainer/train.py --iters 500 --envs 64 --stadium classic
+    python trainer/export_policy.py --checkpoint models/model.pt --meta models/meta.json --out models/policy.json
+    python trainer/evaluate.py --checkpoint models/model.pt --meta models/meta.json --games 256
 
-The GitHub Actions workflow provides the same flow and publishes model artifacts to model-registry.
+## GitHub Actions
+
+The workflow is available at Actions → Train ERV 1v1. It can be started manually and is scheduled daily at 03:00 UTC. Every run trains only the 1v1 Classic configuration, evaluates the checkpoint against a simple reference opponent, and publishes the model, metrics and diagnostic error records to the isolated model-registry branch. The dashboard's training link opens this workflow.
+
+The first trainer is a validated-baseline strategy: PPO + self-play + frozen snapshots, plus small pressure/control reward shaping and error-event logging. The error log is diagnostic memory, not a guarantee that every recorded scenario is replayed or never repeated. Extra approaches such as imitation learning, DAgger or GAIL should be added only as separately evaluated experiments; they are not claimed to be active in this first version.
+
+The real room requires HEADLESS_TOKEN as a secret environment variable on Render. Never commit the token or paste it into a public issue.
 
 ## License and third-party components
 
