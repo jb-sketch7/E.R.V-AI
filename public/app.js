@@ -558,17 +558,28 @@ async function initializeHaxBall() {
     throw new Error("No cargó la biblioteca de HaxBall (API). Recargá la página.");
   }
 
-  // Use ERV's own signaling relay. The public node-haxball demo proxy
-  // can expire temporarily at month-end, which breaks every room join.
-  // This same-origin relay is hosted with the app and forwards only signaling;
-  // the actual WebRTC game connection remains in the user's browser.
-  setMessage("Preparando el canal propio de conexión de ERV…");
-  const ownOrigin = window.location.origin;
-  const ownSocket = ownOrigin.replace(/^https:/, "wss:").replace(/^http:/, "ws:") + "/";
+  // Restore the previously working public node-haxball relay.
+  // HaxBall's browser client needs both the WebSocket and HTTP relay endpoints.
+  setMessage("Activando el servicio de conexión de HaxBall…");
+  const wakeController = new AbortController();
+  const wakeTimer = setTimeout(() => wakeController.abort(), 70000);
+  try {
+    await fetch("https://node-haxball.onrender.com/status", {
+      method: "GET",
+      mode: "no-cors",
+      cache: "no-store",
+      signal: wakeController.signal
+    });
+  } catch {
+    throw new Error("El servicio de conexión de HaxBall no respondió. Puede estar iniciándose; esperá un minuto y probá otra vez.");
+  } finally {
+    clearTimeout(wakeTimer);
+  }
+
   API = window.abcHaxballAPI(window, {
     proxy: {
-      WebSocketUrl: ownSocket,
-      HttpUrl: ownOrigin + "/rs/"
+      WebSocketUrl: "wss://node-haxball.onrender.com/",
+      HttpUrl: "https://node-haxball.onrender.com/rs/"
     },
     stunServer: "stun:stun.cloudflare.com:3478"
   });
