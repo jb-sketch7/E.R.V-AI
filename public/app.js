@@ -150,6 +150,26 @@ function learnedDemoAction(observation) {
   };
 }
 
+function importDemoMemory(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || "{}"));
+      const incoming = Array.isArray(parsed) ? parsed : parsed.samples;
+      if (!Array.isArray(incoming) || incoming.some(x => !Array.isArray(x.o) || x.o.length !== 12 || !Array.isArray(x.a) || x.a.length !== 3)) {
+        throw new Error("El archivo no contiene una memoria ERV válida.");
+      }
+      demoMemory = [...demoMemory, ...incoming].slice(-12000);
+      if (persistDemoMemory()) setDemoMessage("Memoria importada. Total: " + demoMemory.length + " ejemplos positivos.");
+    } catch (error) {
+      setDemoMessage(error.message || "No se pudo importar la memoria.", true);
+    }
+    $("demoImportFile").value = "";
+  };
+  reader.readAsText(file);
+}
+
 function exportDemoMemory() {
   const blob = new Blob([JSON.stringify({version:1,createdAt:new Date().toISOString(),samples:demoMemory})], {type:"application/json"});
   const url = URL.createObjectURL(blob);
@@ -665,5 +685,7 @@ $("demoStart").addEventListener("click", startDemoRecording);
 $("demoSave").addEventListener("click", savePositiveDemo);
 $("demoDiscard").addEventListener("click", discardDemo);
 $("demoExport").addEventListener("click", exportDemoMemory);
+$("demoImport").addEventListener("click", () => $("demoImportFile").click());
+$("demoImportFile").addEventListener("change", event => importDemoMemory(event.target.files?.[0]));
 loadDemoMemory();
 initializeHaxBall();
