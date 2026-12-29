@@ -150,27 +150,25 @@ function predictIntercept(self, ball, opponent) {
 function decide(self, ball, opponent, teamId) {
   const attackDir = teamId === RED ? 1 : -1;
   const ownGoal = { x: -attackDir * 370, y: 0 };
-  const enemyGoal = { x: attackDir * 370, y: 0 };
   const opponentPos = opponent?.pos || { x: -attackDir * 180, y: 0 };
-  const opponentSelfDist = distance(self.pos, opponentPos);
   const ballDist = distance(self.pos, ball.pos);
   const opponentBallDist = distance(opponentPos, ball.pos);
-  const opponentHasBall = opponentBallDist < 42 && opponentBallDist + 7 < ballDist;
-  const ballInOurHalf = (ball.pos.x - ownGoal.x) * attackDir < 260;
-  const opponentInOurHalf = (opponentPos.x - ownGoal.x) * attackDir < 300;
-  const corner = Math.abs(ball.pos.x) > 315 && Math.abs(ball.pos.y) > 112;
+  const opponentSelfDist = distance(self.pos, opponentPos);
+  const opponentHasBall = Boolean(opponent) &&
+    opponentBallDist < 41 && opponentBallDist + 3 < ballDist;
+  const attackingCorner = Math.abs(ball.pos.x) > 315 &&
+    Math.abs(ball.pos.y) > 112 && ball.pos.x * attackDir > 0;
 
   const moved = Math.hypot(self.pos.x - botMemory.lastX, self.pos.y - botMemory.lastY);
-  if (moved < 1.15 && ballDist > 30) botMemory.stuckTicks += 1;
+  if (moved < 1.15 && ballDist > 34) botMemory.stuckTicks += 1;
   else botMemory.stuckTicks = Math.max(0, botMemory.stuckTicks - 3);
   botMemory.lastX = self.pos.x;
   botMemory.lastY = self.pos.y;
 
   let target;
   let kick = false;
-  let mode = "attack";
+  let mode = "intercept";
 
-  // Kickoff/restart: attack the stationary centre ball immediately.
   const centreRestart = distance(ball.pos, { x: 0, y: 0 }) < 26 &&
     Math.hypot(ball.speed.x, ball.speed.y) < 0.75;
   if (centreRestart) {
@@ -180,66 +178,66 @@ function decide(self, ball, opponent, teamId) {
       kick = true;
       botMemory.lastKickTick = tickCounter;
     }
-  } else if (opponentHasBall && (ballInOurHalf || opponentInOurHalf || opponentSelfDist < 125)) {
-    // Pressure from goal-side: keep ERV between the carrier and its own net.
-    mode = "press";
+  } else if (opponentHasBall) {
+    // Defend first: approach from the goal side, never run behind the opponent.
+    mode = "press-goal-side";
     const gx = ownGoal.x - opponentPos.x;
     const gy = -opponentPos.y;
     const gl = Math.max(1, Math.hypot(gx, gy));
-    const bodyGap = opponentSelfDist < 48 ? 17 : 29;
+    const gap = opponentSelfDist < 48 ? 18 : 30;
     target = {
-      x: clamp(opponentPos.x + gx / gl * bodyGap, -355, 355),
-      y: clamp(opponentPos.y + gy / gl * bodyGap, -166, 166)
+      x: clamp(opponentPos.x + gx / gl * gap, -355, 355),
+      y: clamp(opponentPos.y + gy / gl * gap, -166, 166)
     };
     if (ballDist < 30 && tickCounter - botMemory.lastKickTick >= 3) {
       kick = true;
       botMemory.lastKickTick = tickCounter;
     }
-  } else if (corner && (ball.pos.x * attackDir > 0 || ballInOurHalf)) {
-    // Corner exit: choose the opponent's open side, stay behind the ball, then cut inside.
-    mode = "corner-rfs";
+  } else if (attackingCorner && ballDist < 43 && ballDist <= opponentBallDist + 5) {
+    // Corner technique is allowed only while ERV is actually controlling the ball.
+    // Otherwise the normal interception/defence branches take priority.
+    mode = "corner-release";
     botMemory.cornerTicks += 1;
-    if (botMemory.cornerTicks === 1 || botMemory.cornerTicks % 16 === 0) {
+    if (botMemory.cornerTicks === 1 || botMemory.cornerTicks % 14 === 0) {
       botMemory.cornerSide = opponentPos.y >= ball.pos.y ? -1 : 1;
     }
-    if (botMemory.cornerTicks % 9 === 0) botMemory.cornerPhase = 1 - botMemory.cornerPhase;
+    if (botMemory.cornerTicks % 8 === 0) botMemory.cornerPhase = 1 - botMemory.cornerPhase;
     const side = botMemory.cornerSide;
     const phase = botMemory.cornerPhase;
     target = {
-      x: clamp(ball.pos.x - attackDir * (phase ? 12 : 24), -350, 350),
-      y: clamp(ball.pos.y + side * (phase ? 27 : 43), -145, 145)
+      x: clamp(ball.pos.x - attackDir * (phase ? 13 : 22), -350, 350),
+      y: clamp(ball.pos.y + side * (phase ? 20 : 34), -145, 145)
     };
-    const exitPoint = { x: ball.pos.x + attackDir * 38, y: target.y };
-    const laneOpen = distance(opponentPos, exitPoint) > 47;
-    if (ballDist < 31 && laneOpen && tickCounter - botMemory.lastKickTick >= 4) {
+    const exitPoint = { x: ball.pos.x + attackDir * 42, y: target.y };
+    const laneOpen = !opponent || distance(opponentPos, exitPoint) > 48;
+    if (ballDist < 29 && laneOpen && tickCounter - botMemory.lastKickTick >= 4) {
       kick = true;
       botMemory.lastKickTick = tickCounter;
     }
-    if (distance(ball.pos, { x: 0, y: 0 }) < 250) botMemory.cornerTicks = 0;
   } else {
     botMemory.cornerTicks = 0;
     const intercept = predictIntercept(self, ball, opponent || {
       pos: { x: -attackDir * 300, y: 0 }, speed: { x: 0, y: 0 }
     });
-    if (ballDist >= 38) {
-      mode = "intercept";
+    if (ballDist > 38) {
       target = {
-        x: clamp(intercept.x - attackDir * 5, -355, 355),
+        x: clamp(intercept.x - attackDir * 4, -355, 355),
         y: clamp(intercept.y, -166, 166)
       };
+      mode = "intercept";
     } else {
-      // Close control: approach from behind the ball and keep it in a forward lane.
-      mode = "carry-bunny";
+      // Carry with the player behind the ball, using small lateral cuts to protect it.
+      mode = "controlled-carry";
       const laneSign = Math.abs(ball.pos.y) < 22
         ? (opponentPos.y >= ball.pos.y ? -1 : 1)
         : -Math.sign(ball.pos.y);
       target = {
-        x: clamp(ball.pos.x - attackDir * 20, -350, 350),
-        y: clamp(ball.pos.y + laneSign * (botMemory.cornerPhase ? 13 : 7), -160, 160)
+        x: clamp(ball.pos.x - attackDir * 17, -350, 350),
+        y: clamp(ball.pos.y + laneSign * (botMemory.cornerPhase ? 12 : 6), -160, 160)
       };
-      const goalLane = Math.abs(ball.pos.y) < 112;
-      const opponentBlocks = opponentSelfDist < 74 && Math.abs(opponentPos.y - ball.pos.y) < 42;
-      if (ballDist < 29 && goalLane && !opponentBlocks &&
+      const opponentBlocks = opponent && opponentSelfDist < 72 &&
+        Math.abs(opponentPos.y - ball.pos.y) < 42;
+      if (ballDist < 27 && !opponentBlocks &&
           tickCounter - botMemory.lastKickTick >= 4) {
         kick = true;
         botMemory.lastKickTick = tickCounter;
@@ -248,25 +246,22 @@ function decide(self, ball, opponent, teamId) {
     }
   }
 
-  // Recovery route breaks repeated wall-facing inputs and stationary loops.
-  if (botMemory.stuckTicks > 12) {
-    const side = opponentPos.y >= self.pos.y ? -1 : 1;
+  // If motion stalls, recover toward the ball instead of drifting to a wall/corner.
+  if (botMemory.stuckTicks > 18 && ballDist > 42) {
+    const recovery = predictIntercept(self, ball, opponent || {
+      pos: { x: -attackDir * 300, y: 0 }, speed: { x: 0, y: 0 }
+    });
     target = {
-      x: clamp(self.pos.x + attackDir * 34, -340, 340),
-      y: clamp(self.pos.y + side * 42, -150, 150)
+      x: clamp(recovery.x, -355, 355),
+      y: clamp(recovery.y, -166, 166)
     };
-    mode = "unstick";
-    if (ballDist < 31 && tickCounter - botMemory.lastKickTick >= 4) {
-      kick = true;
-      botMemory.lastKickTick = tickCounter;
-    }
+    mode = "recover-ball";
   }
 
-  const move = direction(self.pos, target, 4.5);
+  const move = direction(self.pos, target, 3.5);
   botMemory.lastMode = mode;
   return { dx: move.dx, dy: move.dy, kick, mode };
 }
-
 function chooseTeamForBot(currentRoom) {
   const myId = currentRoom.currentPlayerId;
   const otherPlayers = (currentRoom.players || []).filter((p) => p.id !== myId && p.team?.id > 0);
