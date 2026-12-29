@@ -106,8 +106,8 @@ def evaluate_checkpoint(model: Policy, device: torch.device, n_envs: int, stadiu
     model.eval()
     env = make_default_env(n_envs, 1, 1, stadium=stadium, tick_skip=tick_skip)
     obs = env.reset()
-    red_goals = 0
-    blue_goals = 0
+    red_goals = np.zeros(n_envs, dtype=np.int32)
+    blue_goals = np.zeros(n_envs, dtype=np.int32)
     for _ in range(400):
         flat = obs.reshape(n_envs * 2, obs.shape[-1])
         red_obs = torch.as_tensor(flat[0::2], dtype=torch.float32, device=device)
@@ -118,15 +118,18 @@ def evaluate_checkpoint(model: Policy, device: torch.device, n_envs: int, stadiu
         actions[1::2] = chase_actions(env.prev_state, 1)
         obs, _reward, _term, _trunc = env.step(actions.reshape(n_envs, 2, 3))
         scored = env.prev_state.scored
-        red_goals += int((scored == BLUE).sum())
-        blue_goals += int((scored == RED).sum())
+        red_goals += (scored == BLUE).astype(np.int32)
+        blue_goals += (scored == RED).astype(np.int32)
     model.train()
     return {
         "games": int(n_envs),
-        "goals_for": red_goals,
-        "goals_against": blue_goals,
-        "net_goals": red_goals - blue_goals,
-        "win_rate": None,
+        "wins": int((red_goals > blue_goals).sum()),
+        "losses": int((red_goals < blue_goals).sum()),
+        "draws": int((red_goals == blue_goals).sum()),
+        "goals_for": int(red_goals.sum()),
+        "goals_against": int(blue_goals.sum()),
+        "net_goals": int(red_goals.sum() - blue_goals.sum()),
+        "win_rate": float((red_goals > blue_goals).mean()),
         "stadium": stadium,
         "opponent": "scripted_chase_reference",
     }
@@ -226,7 +229,8 @@ def main() -> None:
             logp_buf[step] = log_prob
             value_buf[step] = value
             reward_buf[step] = torch.as_tensor(red_rewards, dtype=torch.float32, device=device)
-            done = np.asarray(terminated | truncated).reshape(args.envs, 2)[:, 0]
+            done_raw = np.asarray(terminated | truncated)
+            done = done_raw.reshape(args.envs) if done_raw.size == args.envs else done_raw.reshape(args.envs, 2)[:, 0]
             done_buf[step] = torch.as_tensor(done, dtype=torch.float32, device=device)
             obs = next_obs
 
@@ -286,15 +290,16 @@ def main() -> None:
                 "training_mode": "ppo_self_play_snapshot_pool",
                 "elapsed_seconds": round(time.perf_counter() - started, 2),
             })
-            metrics_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            (output / "evaluation-latest.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
             print(
                 f"iter={iteration} vs_chase net_goals={result['net_goals']} "
                 f"goals={result['goals_for']}:{result['goals_against']} errors={errors_recorded}",
                 flush=True,
             )
-            if result["net_goals"] > best_net_goals:
+            if result["net_goals"] > best_net_goals or not (output / "model.pt").exists():
                 best_net_goals = result["net_goals"]
                 torch.save(model.state_dict(), output / "model.pt")
+                metrics_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
                 meta = {
                     "version": result["version"],
                     "obs_dim": obs_dim,
