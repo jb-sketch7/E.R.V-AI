@@ -1,54 +1,91 @@
 <!doctype html>
 <html lang="es">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#f4f6f8">
-<title>ERV — 1v1 Control</title><link rel="stylesheet" href="/styles.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fa">
+  <title>ERV — HaxBall Bot</title>
+  <link rel="stylesheet" href="/styles.css">
 </head>
-<body><div class="app-shell">
-<aside class="sidebar">
-<a class="brand" href="/"><span class="brand-mark">E</span><span><strong>ERV</strong><small>1V1 LAB</small></span></a>
-<div class="nav-label">PLATAFORMA</div>
-<a class="nav-item active" href="#overview"><span class="nav-icon">▦</span> Panel general</a>
-<a class="nav-item" href="#brain"><span class="nav-icon">◎</span> Cerebro táctico</a>
-<a class="nav-item" href="#training"><span class="nav-icon">⌁</span> Entrenamiento</a>
-<a class="nav-item" href="#defense"><span class="nav-icon">◈</span> Presión y defensa</a>
-<div class="sidebar-bottom"><div class="sidebar-note"><span class="live-dot"></span><div><strong>Modo exclusivo</strong><small>Duelo individual · 1 contra 1</small></div></div>
-<a class="github-link" href="https://github.com/jb-sketch7/E.R.V-AI" target="_blank" rel="noreferrer">Ver repositorio <span>↗</span></a></div>
-</aside>
-<main class="main-content" id="overview">
-<header class="topbar"><div class="crumb">ERV <span>/</span> Control de bot</div><div class="top-actions"><span class="mode-chip">SOLO 1V1</span><span class="avatar">E</span></div></header>
-<section class="page-heading"><div><p class="eyebrow">HAXBALL ARTIFICIAL INTELLIGENCE</p><h1>Centro de control</h1><p class="subheading">Un solo objetivo: dominar cada duelo, desde la intercepción hasta la definición.</p></div><div class="room-state"><span id="statusDot" class="status-dot"></span><span id="statusText">Comprobando sistema…</span></div></section>
-<section class="hero-card"><div class="hero-copy"><div class="hero-kicker"><span class="live-dot"></span> AGENTE ACTIVO · ERV</div><h2>Lee la jugada.<br><em>Gana el duelo.</em></h2>
-<p>Predicción de trayectoria, presión física en el momento correcto y ataque inmediato tras recuperar la pelota.</p>
-<div class="hero-actions"><button id="startRoom" class="button button-primary">Iniciar sala 1v1 <span>↗</span></button><button id="stopRoom" class="button button-secondary">Pausar ERV</button></div><p id="roomMessage" class="inline-message" aria-live="polite"></p></div>
-<div class="pitch-card" aria-label="Esquema táctico 1 contra 1"><div class="pitch-topline"><span>LECTURA DE CAMPO</span><span>1V1</span></div>
-<svg viewBox="0 0 440 250" role="img" aria-label="Cancha esquemática con ERV presionando al rival">
-<rect x="10" y="10" width="420" height="230" rx="3" class="pitch-outline"/><line x1="220" y1="10" x2="220" y2="240" class="pitch-line"/><circle cx="220" cy="125" r="39" class="pitch-line"/><rect x="10" y="74" width="48" height="102" class="pitch-line"/><rect x="382" y="74" width="48" height="102" class="pitch-line"/>
-<path d="M180 125 L264 92 L310 70" class="prediction-line"/><circle cx="310" cy="70" r="7" class="ball"/><circle cx="246" cy="112" r="12" class="erv-player"/><circle cx="282" cy="82" r="12" class="opponent-player"/><path d="M246 112 L276 85" class="pressure-line"/>
-<text x="226" y="145" class="pitch-label">ERV</text><text x="299" y="105" class="pitch-label">RIVAL</text><text x="326" y="57" class="pitch-label">INTERCEPCIÓN</text></svg>
-<div class="pitch-legend"><span><i class="legend-erv"></i> ERV</span><span><i class="legend-opponent"></i> Rival</span><span><i class="legend-ball"></i> Pelota prevista</span></div></div></section>
-<section class="stats-grid">
-<article class="stat-card"><div class="stat-label">MODELO PUBLICADO</div><div class="stat-value" id="modelState">Sin checkpoint</div><div class="stat-foot" id="modelSource">Controlador predictivo de inicio</div></article>
-<article class="stat-card"><div class="stat-label">ITERACIONES</div><div class="stat-value" id="iterations">—</div><div class="stat-foot">Último entrenamiento guardado</div></article>
-<article class="stat-card"><div class="stat-label">EVALUACIÓN 1V1</div><div class="stat-value" id="winRate">—</div><div class="stat-foot">Contra el rival de referencia</div></article>
-<article class="stat-card"><div class="stat-label">ERRORES REGISTRADOS</div><div class="stat-value" id="errorCount">—</div><div class="stat-foot">Eventos de gol recibido analizados</div></article>
-</section>
-<section class="content-grid" id="brain">
-<article class="panel-card"><div class="panel-header"><div><p class="eyebrow">DECISIÓN EN TIEMPO REAL</p><h3>Cerebro de ERV</h3></div><span class="soft-tag">1V1</span></div>
-<div class="feature-row"><span class="feature-icon">↗</span><div><strong>Intercepción predictiva</strong><small>Busca el punto de llegada, no la posición actual de la pelota.</small></div><span class="feature-status">BASE</span></div>
-<div class="feature-row"><span class="feature-icon">◎</span><div><strong>Presión y cuerpeo</strong><small>Se acerca al rival que controla la pelota para disputar el espacio.</small></div><span class="feature-status">BASE</span></div>
-<div class="feature-row"><span class="feature-icon">⌁</span><div><strong>Política neuronal</strong><small>Se activa al publicar un checkpoint válido desde el entrenamiento.</small></div><span class="feature-status" id="neuralStatus">PENDIENTE</span></div></article>
-<article class="panel-card" id="defense"><div class="panel-header"><div><p class="eyebrow">ESTILO DEFENSIVO</p><h3>Presión activa</h3></div><span class="status-pill">AGRESIVO</span></div>
-<div class="defense-meter"><div class="meter-top"><span>Prioridad de recuperar</span><strong>ALTA</strong></div><div class="meter-track"><span></span></div></div>
-<p class="panel-copy">ERV no se queda pegado al arco por defecto. Presiona, predice la salida del rival y busca contacto para recuperar la pelota. Si hay peligro inmediato de tiro, debe cerrar primero el ángulo.</p>
-<div class="defense-rules"><span>Presión contextual</span><span>Bloqueo de salida</span><span>Contraataque rápido</span></div></article>
-</section>
-<section class="panel-card training-panel" id="training"><div class="panel-header"><div><p class="eyebrow">LABORATORIO</p><h3>Entrenamiento y evaluación</h3></div><a class="text-link" href="https://github.com/jb-sketch7/E.R.V-AI/actions/workflows/train.yml" target="_blank" rel="noreferrer">Abrir GitHub Actions ↗</a></div>
-<div class="training-grid">
-<div class="training-block"><span class="step-number">01</span><strong>PPO + self-play</strong><small>Aprende contra versiones congeladas de ERV.</small></div>
-<div class="training-block"><span class="step-number">02</span><strong>Pool de rivales</strong><small>Evita que el estilo colapse contra un único rival.</small></div>
-<div class="training-block"><span class="step-number">03</span><strong>Memoria de fallos</strong><small>Guarda situaciones de goles recibidos para analizarlas.</small></div>
-<div class="training-block"><span class="step-number">04</span><strong>Prueba comparativa</strong><small>Solo se publica un modelo después de evaluarlo.</small></div></div>
-<div class="training-footer"><div><strong id="trainingState">Esperando primer entrenamiento</strong><small id="trainingDetail">El entrenamiento se ejecuta en GitHub Actions, no en la página.</small></div><a class="button button-dark" href="https://github.com/jb-sketch7/E.R.V-AI/actions/workflows/train.yml" target="_blank" rel="noreferrer">Entrenar ERV <span>↗</span></a></div></section>
-<footer class="footer"><span>ERV 1V1 LAB</span><span>La mejora se demuestra con evaluaciones, no con el contador de iteraciones.</span></footer>
-</main></div><script src="/app.js" defer></script></body></html>
+<body>
+  <main class="wrap">
+    <header class="top">
+      <a class="brand" href="/"><span class="brand-icon">E</span><span>ERV <small>HAXBALL BOT</small></span></a>
+      <span class="status"><i id="statusDot"></i><span id="statusText">Desconectado</span></span>
+    </header>
+
+    <section class="card">
+      <div class="card-title">
+        <div><p class="eyebrow">CONTROL DEL BOT</p><h1>Conectar a una sala</h1></div>
+        <span class="version">1V1</span>
+      </div>
+
+      <form id="joinForm">
+        <label class="field wide">Link de la sala
+          <input id="roomLink" type="url" placeholder="https://www.haxball.com/play?c=..." required autocomplete="url">
+        </label>
+
+        <div class="fields">
+          <label class="field">Nombre del bot
+            <input id="botName" type="text" value="ERV" maxlength="25" required>
+          </label>
+          <label class="field">Avatar
+            <input id="botAvatar" type="text" value="17" maxlength="3" placeholder="17">
+          </label>
+          <label class="field">Bandera
+            <select id="botCountry">
+              <option value="ar" selected>🇦🇷 Argentina</option>
+              <option value="uy">🇺🇾 Uruguay</option>
+              <option value="br">🇧🇷 Brasil</option>
+              <option value="cl">🇨🇱 Chile</option>
+              <option value="py">🇵🇾 Paraguay</option>
+              <option value="bo">🇧🇴 Bolivia</option>
+              <option value="pe">🇵🇪 Perú</option>
+              <option value="ec">🇪🇨 Ecuador</option>
+              <option value="co">🇨🇴 Colombia</option>
+              <option value="ve">🇻🇪 Venezuela</option>
+              <option value="mx">🇲🇽 México</option>
+              <option value="us">🇺🇸 Estados Unidos</option>
+              <option value="ca">🇨🇦 Canadá</option>
+              <option value="es">🇪🇸 España</option>
+              <option value="pt">🇵🇹 Portugal</option>
+              <option value="fr">🇫🇷 Francia</option>
+              <option value="de">🇩🇪 Alemania</option>
+              <option value="it">🇮🇹 Italia</option>
+              <option value="nl">🇳🇱 Países Bajos</option>
+              <option value="gb">🇬🇧 Reino Unido</option>
+              <option value="tr">🇹🇷 Turquía</option>
+              <option value="jp">🇯🇵 Japón</option>
+            </select>
+          </label>
+          <label class="field">Contraseña <span class="optional">opcional</span>
+            <input id="roomPassword" type="password" maxlength="80" placeholder="Si la sala tiene clave">
+          </label>
+        </div>
+
+        <div class="actions">
+          <button class="primary" id="joinButton" type="submit">Entrar con ERV <span>→</span></button>
+          <button class="secondary" id="leaveButton" type="button">Salir de la sala</button>
+        </div>
+      </form>
+      <p class="message" id="roomMessage" aria-live="polite">Pegá el enlace de una sala para conectar el bot.</p>
+    </section>
+
+    <section class="card chat-card">
+      <div class="card-title">
+        <div><p class="eyebrow">MENSAJES</p><h2>Chat de HaxBall</h2></div>
+        <span class="chat-hint">Máximo 140 caracteres</span>
+      </div>
+      <form id="chatForm" class="chat-form">
+        <input id="chatMessage" type="text" maxlength="140" placeholder="Escribí algo… por ejemplo: hola" autocomplete="off">
+        <button class="primary" id="sendButton" type="submit">Enviar</button>
+      </form>
+      <div class="chat-log" id="chatLog" aria-live="polite"><span class="muted">Los mensajes enviados aparecerán aquí.</span></div>
+    </section>
+
+    <p class="notice">Usá ERV solo en salas privadas o de práctica con permiso del anfitrión. No lo uses en salas públicas ranqueadas.</p>
+    <footer><span>ERV HAXBALL BOT</span><a href="https://github.com/jb-sketch7/E.R.V-AI" target="_blank" rel="noreferrer">GitHub ↗</a></footer>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>
