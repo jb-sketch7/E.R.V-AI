@@ -1,22 +1,42 @@
 const { ErvBrain } = require("./brain");
 
-const BOT_ID = 65535;
 const RED = 1;
 const BLUE = 2;
-const SPEC = 0;
+
+function extractRoomId(roomLink) {
+  let parsed;
+  try {
+    parsed = new URL(String(roomLink || "").trim());
+  } catch {
+    throw new Error("Pegá un enlace válido de HaxBall.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "haxball.com" && host !== "www.haxball.com") {
+    throw new Error("El enlace debe ser de haxball.com.");
+  }
+  const id = parsed.searchParams.get("c");
+  if (!id || !/^[A-Za-z0-9_-]{5,40}$/.test(id)) {
+    throw new Error("No encontré el código de sala (?c=...) en ese enlace.");
+  }
+  return id;
+}
 
 class RoomController {
   constructor() {
     this.brain = new ErvBrain();
+    this.haxball = require("node-haxball")();
     this.room = null;
+    this.pendingRoom = null;
     this.roomLink = null;
     this.state = "offline";
     this.enabled = false;
+    this.lastError = null;
+    this.connectionInfo = null;
+    this.session = 0;
+    this.lastChatAt = 0;
+    this.settings = { name: "ERV", avatar: "17", country: "ar" };
     this.tick = 0;
     this.lastKey = -1;
-    this.lastError = null;
-    this.haxball = null;
-    this.policyRefresh = null;
   }
 
   status() {
@@ -24,186 +44,178 @@ class RoomController {
       state: this.state,
       enabled: this.enabled,
       roomLink: this.roomLink,
-      tokenConfigured: Boolean(process.env.HEADLESS_TOKEN),
+      roomName: this.room?.name || null,
+      playerName: this.settings.name,
+      avatar: this.settings.avatar,
+      country: this.settings.country,
+      players: this.room?.players?.length ?? 0,
+      connectionInfo: this.connectionInfo,
       policy: this.brain.getStatus(),
       lastError: this.lastError
     };
   }
 
-  async start() {
-    if (this.room) {
-      this.enabled = true;
-      this.state = "online";
-      this.restart();
-      return { ok: true, message: "La sala ya existe; ERV fue reactivado." };
-    }
-    const token = process.env.HEADLESS_TOKEN;
-    if (!token) {
-      this.state = "needs_token";
-      return {
-        ok: false,
-        error: "Falta HEADLESS_TOKEN. Añádelo como variable secreta en Render para habilitar la sala real."
-      };
-    }
-
-    await this.brain.loadPolicy();
+  async join(input = {}) {
+    let id;
     try {
-      this.haxball = require("node-haxball")();
-      const { Room } = this.haxball;
+      id = extractRoomId(input.roomLink);
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
+
+    const name = String(input.name || "ERV").trim().slice(0, 25) || "ERV";
+    const avatar = String(input.avatar || "").trim().slice(0, 3);
+    const country = String(input.country || "ar").trim().toLowerCase();
+    if (!/^[a-z]{2}$/.test(country)) {
+      return { ok: false, error: "Elegí una bandera válida." };
+    }
+    const password = String(input.password || "").slice(0, 80);
+
+    if (this.room || this.pendingRoom || this.state === "connecting" || this.state === "authenticating") {
+      this.leave();
+    }
+
+    const session = ++this.session;
+    this.state = "authenticating";
+    this.enabled = true;
+    this.lastError = null;
+    this.connectionInfo = null;
+    this.roomLink = String(input.roomLink).trim();
+    this.settings = { name, avatar, country };
+
+    try {
+      await this.brain.loadPolicy();
+      const [, authObj] = await this.haxball.Utils.generateAuth();
+      if (session !== this.session) return { ok: false, error: "La solicitud fue cancelada." };
+
       this.state = "connecting";
-      this.lastError = null;
-
-      Room.create(
+      const pending = this.haxball.Room.join(
+        { id, password: password || null, authObj },
         {
-          name: process.env.ROOM_NAME || "ERV 1v1 · Private Room",
-          password: process.env.ROOM_PASS || "erv1v1",
-          showInRoomList: false,
-          maxPlayerCount: 2,
-          token,
-          noPlayer: true
-        },
-        {
-          storage: { player_name: "ERV-Host" },
-          onOpen: (room) => {
-            this.room = room;
-            this.enabled = true;
-            this.state = "online";
-            const after = (fn) => this.haxball.Utils.runAfterGameTick(fn);
-            room.fakePlayerJoin(BOT_ID, "ERV", "tr", "🤖", "erv-connection", "erv-auth");
-            after(() => room.setPlayerTeam(BOT_ID, RED));
-            room.onRoomLink = (link) => {
-              this.roomLink = link;
-              console.log("ERV private room is ready.");
-            };
-
-            room.onPlayerJoin = (player) => {
-              after(() => {
-                const otherHuman = room.players.some((p) => p.id !== BOT_ID && p.id !== player.id && p.team?.id === BLUE);
-                room.setPlayerTeam(player.id, otherHuman ? SPEC : BLUE);
-                room.setPlayerAdmin(player.id, true);
-                this.startIfReady();
-              });
-            };
-
-            room.onPlayerLeave = () => {
-              const humanPresent = room.players.some((p) => p.id !== BOT_ID && p.team?.id !== SPEC);
-              if (!humanPresent && room.gameState) after(() => room.stopGame());
-            };
-
-            room.onGameTick = () => this.controlBot();
-            room.onTeamGoal = () => this.startIfReady();
-            room.onGameEnd = () => setTimeout(() => this.startIfReady(), 1800);
-
-            room.onBeforeOperationReceived = (type, message) => {
-              if (type === this.haxball.OperationType.SendChat &&
-                  message.byId !== 0 && typeof message.text === "string" &&
-                  message.text.startsWith("!")) {
-                const cmd = message.text.slice(1).trim().toLowerCase();
-                if (cmd === "help") {
-                  this.announce("Comandos: !start !stop !restart !reload !who");
-                } else if (cmd === "start") {
-                  this.enabled = true;
-                  this.startIfReady();
-                } else if (cmd === "stop") {
-                  this.enabled = false;
-                  after(() => room.stopGame());
-                } else if (cmd === "restart") {
-                  this.enabled = true;
-                  after(() => { room.stopGame(); room.startGame(); });
-                } else if (cmd === "reload") {
-                  this.reloadPolicy().then((result) => this.announce(result.message || result.error));
-                } else if (cmd === "who") {
-                  this.announce("ERV 1v1 · " + this.brain.getStatus().source);
-                }
-                return false;
-              }
-              return true;
-            };
-            console.log("ERV room opened.");
+          storage: {
+            player_name: name,
+            avatar: avatar || null,
+            geo: { flag: country }
           },
-          onClose: (message) => {
+          onOpen: (room) => {
+            if (session !== this.session) {
+              room.leave();
+              return;
+            }
+            this.room = room;
+            this.pendingRoom = null;
+            this.state = "online";
+            this.enabled = true;
+            this.roomLink = room.link || this.roomLink;
+            room.onGameTick = () => this.controlBot(room);
+            console.log("ERV joined HaxBall room:", room.name);
+          },
+          onClose: (error) => {
+            if (session !== this.session) return;
             this.room = null;
+            this.pendingRoom = null;
             this.enabled = false;
-            this.state = "error";
-            this.lastError = message?.code ? String(message.code) : "La sala se cerró.";
-            console.error("ERV room closed:", this.lastError);
+            this.state = error ? "error" : "offline";
+            this.lastError = error ? (error.message || String(error)) : null;
+            if (error) console.error("ERV room connection closed:", this.lastError);
+          },
+          onConnInfo: (state, extraInfo) => {
+            if (session !== this.session) return;
+            this.connectionInfo = state?.toString?.() || String(state);
+            if (state === this.haxball.ConnectionState?.ConnectionFailed && extraInfo) {
+              this.lastError = extraInfo.message || String(extraInfo);
+            }
           }
         }
       );
-
-      if (this.policyRefresh) clearInterval(this.policyRefresh);
-      this.policyRefresh = setInterval(() => this.brain.loadPolicy().catch(() => {}), 60000);
-      return { ok: true, message: "Solicitud de creación de sala enviada." };
+      if (pending?.leave) this.pendingRoom = pending;
+      else if (pending?.room?.leave) this.pendingRoom = pending.room;
+      return { ok: true, message: "Conectando ERV a la sala…" };
     } catch (error) {
-      this.state = "error";
-      this.lastError = error.message || "Error al crear la sala.";
-      return { ok: false, error: this.lastError };
+      if (session === this.session) {
+        this.state = "error";
+        this.enabled = false;
+        this.lastError = error.message || "No se pudo conectar con HaxBall.";
+      }
+      return { ok: false, error: this.lastError || error.message || "No se pudo conectar." };
     }
   }
 
-  announce(message) {
-    if (!this.room) return;
-    this.haxball.Utils.runAfterGameTick(() => this.room?.sendAnnouncement(message, null, 0x314d68, "normal", 0));
-  }
-
-  startIfReady() {
-    if (!this.room || !this.enabled) return;
-    const opponent = this.room.players.find((p) => p.id !== BOT_ID && p.team?.id === BLUE);
-    if (opponent && !this.room.gameState) {
-      this.haxball.Utils.runAfterGameTick(() => this.room?.startGame());
-    }
-  }
-
-  controlBot() {
-    if (!this.enabled || !this.room) return;
+  controlBot(room) {
+    if (!this.enabled || this.room !== room || !room.gameState) return;
     this.tick += 1;
-    const tickSkip = Math.max(1, Number(process.env.TICK_SKIP || 8));
+    const tickSkip = Math.max(1, Number(process.env.TICK_SKIP || 2));
     if (this.tick % tickSkip !== 0) return;
 
-    this.room.extrapolate();
-    const me = this.room.getPlayer(BOT_ID);
-    const self = me?.disc?.ext;
-    const ball = this.room.gameState?.physicsState?.discs?.[0];
-    const opponent = this.room.players
-      .find((p) => p.id !== BOT_ID && p.team?.id !== SPEC)?.disc?.ext;
-    if (!self || !ball || !opponent) return;
+    try {
+      const me = room.currentPlayer;
+      const myId = room.currentPlayerId;
+      const teamId = me?.team?.id;
+      if (teamId !== RED && teamId !== BLUE) return;
 
-    const action = this.brain.decide(self, ball, opponent, me.team.id);
-    const flipY = process.env.FLIP_Y === "1" ? -1 : 1;
-    const mirrorX = me.team.id === RED ? 1 : -1;
-    const key = this.haxball.Utils.keyState(mirrorX * action.dx, flipY * action.dy, action.kick);
-    this.haxball.Utils.runAfterGameTick(() => {
-      if (key !== this.lastKey || action.kick !== me.isKicking) {
-        this.room?.fakeSendPlayerInput(key, BOT_ID);
+      const self = room.getPlayerDisc(myId, true);
+      const ball = room.getBall(true);
+      const players = room.players || [];
+      const opponentPlayer =
+        players.find((p) => p.id !== myId && p.team?.id > 0 && p.team.id !== teamId) ||
+        players.find((p) => p.id !== myId && p.team?.id > 0);
+      if (!self?.pos || !self?.speed || !ball?.pos || !ball?.speed || !opponentPlayer) return;
+
+      const opponent = room.getPlayerDisc(opponentPlayer.id, true);
+      if (!opponent?.pos || !opponent?.speed) return;
+
+      const action = this.brain.decide(self, ball, opponent, teamId);
+      const relativeX = action.relativeX === true;
+      const dx = relativeX && teamId === BLUE ? -action.dx : action.dx;
+      const flipY = process.env.FLIP_Y === "1" ? -1 : 1;
+      const key = this.haxball.Utils.keyState(dx, flipY * action.dy, action.kick);
+      if (key !== this.lastKey) {
+        room.setKeyState(key, true);
         this.lastKey = key;
       }
-    });
+    } catch (error) {
+      this.lastError = "Error de control: " + (error.message || String(error));
+    }
+  }
+
+  sendChat(message) {
+    if (!this.room || this.state !== "online") {
+      return { ok: false, error: "Primero conectá ERV a una sala." };
+    }
+    const text = String(message || "").trim();
+    if (!text) return { ok: false, error: "Escribí un mensaje." };
+    if (text.length > 140) return { ok: false, error: "El chat admite hasta 140 caracteres." };
+    const now = Date.now();
+    if (now - this.lastChatAt < 900) {
+      return { ok: false, error: "Esperá un momento antes de enviar otro mensaje." };
+    }
+    try {
+      this.room.sendChat(text);
+      this.lastChatAt = now;
+      return { ok: true, message: "Mensaje enviado por ERV.", text };
+    } catch (error) {
+      return { ok: false, error: error.message || "No se pudo enviar el mensaje." };
+    }
+  }
+
+  leave() {
+    this.session += 1;
+    this.enabled = false;
+    this.lastKey = -1;
+    const room = this.room || this.pendingRoom;
+    this.room = null;
+    this.pendingRoom = null;
+    if (room?.leave) {
+      try { room.leave(); } catch { /* Connection may already be closed. */ }
+    }
+    this.state = "offline";
+    this.roomLink = null;
+    this.connectionInfo = null;
+    return { ok: true, message: "ERV salió de la sala." };
   }
 
   stop() {
-    this.enabled = false;
-    if (this.room?.gameState) {
-      this.haxball.Utils.runAfterGameTick(() => this.room?.stopGame());
-    }
-    if (this.state !== "needs_token" && this.room) this.state = "paused";
-    return { ok: true, message: "ERV quedó pausado." };
-  }
-
-  restart() {
-    if (!this.room) return { ok: false, error: "Primero hay que crear la sala." };
-    this.enabled = true;
-    this.haxball.Utils.runAfterGameTick(() => {
-      this.room?.stopGame();
-      this.room?.startGame();
-    });
-    return { ok: true, message: "Partida reiniciada." };
-  }
-
-  async reloadPolicy() {
-    const loaded = await this.brain.loadPolicy();
-    return loaded
-      ? { ok: true, message: "Nuevo modelo cargado: " + this.brain.getStatus().source }
-      : { ok: false, error: "Todavía no hay un modelo entrenado publicado." };
+    return this.leave();
   }
 }
 
