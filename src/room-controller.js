@@ -81,8 +81,8 @@ class RoomController {
                 const otherHuman = room.players.some((p) => p.id !== BOT_ID && p.id !== player.id && p.team?.id === BLUE);
                 room.setPlayerTeam(player.id, otherHuman ? SPEC : BLUE);
                 room.setPlayerAdmin(player.id, true);
+                this.startIfReady();
               });
-              this.startIfReady();
             };
 
             room.onPlayerLeave = () => {
