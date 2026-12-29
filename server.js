@@ -65,8 +65,8 @@ app.get("/api/ai/status", (_req, res) => {
 });
 
 app.post("/api/ai/decision", async (req, res) => {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) return res.status(503).json({ error: "Falta configurar GROQ_API_KEY en Render." });
+  const apiKey = process.env.GROQ_API_KEY || process.env.QWEN_API_KEY;
+  if (!apiKey) return res.status(503).json({ error: "Falta configurar la API Key existente en Render (GROQ_API_KEY o QWEN_API_KEY)." });
 
   const now = Date.now();
   const clientKey = req.ip || req.socket.remoteAddress || "unknown";
