@@ -9,6 +9,156 @@ let sessionId = 0;
 let tickCounter = 0;
 let lastKey = -1;
 let lastChatAt = 0;
+
+const DEMO_MEMORY_KEY = "erv-positive-demonstrations-v1";
+let demoRecording = false;
+let demoBuffer = [];
+let demoMemory = [];
+let previousDemoBallSpeed = null;
+let demoLastSaveAt = 0;
+
+function loadDemoMemory() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(DEMO_MEMORY_KEY) || "[]");
+    demoMemory = Array.isArray(saved) ? saved.slice(-12000) : [];
+  } catch { demoMemory = []; }
+  updateDemoStatus();
+}
+
+function persistDemoMemory() {
+  try {
+    localStorage.setItem(DEMO_MEMORY_KEY, JSON.stringify(demoMemory.slice(-12000)));
+    updateDemoStatus();
+    return true;
+  } catch (error) {
+    setDemoMessage("No se pudo guardar la memoria local: " + (error.message || "almacenamiento lleno"), true);
+    return false;
+  }
+}
+
+function setDemoMessage(message, bad = false) {
+  const node = $("demoMessage");
+  if (!node) return;
+  node.textContent = message;
+  node.classList.toggle("error", bad);
+}
+
+function updateDemoStatus() {
+  const count = $("demoCount");
+  const state = $("demoState");
+  if (count) count.textContent = demoMemory.length.toLocaleString("es-AR") + " ejemplos positivos guardados";
+  if (state) state.textContent = demoRecording ? "Grabando tu 1v1…" : "Aprendizaje pausado";
+  const start = $("demoStart");
+  const save = $("demoSave");
+  const discard = $("demoDiscard");
+  if (start) start.disabled = demoRecording || !room;
+  if (save) save.disabled = !demoRecording || demoBuffer.length < 12;
+  if (discard) discard.disabled = !demoRecording && !demoBuffer.length;
+}
+
+function demoObservation(human, ball, bot, humanTeam) {
+  const attack = humanTeam === RED ? 1 : -1;
+  const scale = [1 / 420, 1 / 200];
+  return [
+    attack * human.pos.x * scale[0], human.pos.y * scale[1],
+    attack * human.speed.x / 10, human.speed.y / 10,
+    attack * (ball.pos.x - human.pos.x) * scale[0], (ball.pos.y - human.pos.y) * scale[1],
+    attack * ball.speed.x / 10, ball.speed.y / 10,
+    attack * (bot.pos.x - human.pos.x) * scale[0], (bot.pos.y - human.pos.y) * scale[1],
+    attack * bot.speed.x / 10, bot.speed.y / 10
+  ];
+}
+
+function captureHumanDemo(currentRoom, bot, ball, enemy) {
+  if (!demoRecording || !enemy) return;
+  const human = currentRoom.getPlayerDisc(enemy.id, true);
+  if (!human?.pos || !human?.speed) return;
+  const ballDistance = distance(human.pos, ball.pos);
+  const speedChange = previousDemoBallSpeed
+    ? Math.hypot(ball.speed.x - previousDemoBallSpeed.x, ball.speed.y - previousDemoBallSpeed.y)
+    : 0;
+  previousDemoBallSpeed = { x: ball.speed.x, y: ball.speed.y };
+  const dx = Math.abs(human.speed.x) > 0.65 ? Math.sign(human.speed.x) : 0;
+  const dy = Math.abs(human.speed.y) > 0.65 ? Math.sign(human.speed.y) : 0;
+  const kick = ballDistance < 38 && speedChange > 1.05 ? 1 : 0;
+  demoBuffer.push({
+    o: demoObservation(human, ball, bot, enemy.team.id),
+    a: [dx, dy, kick],
+    t: Date.now()
+  });
+  if (demoBuffer.length > 18000) demoBuffer.shift();
+  if (demoBuffer.length % 15 === 0) updateDemoStatus();
+}
+
+function startDemoRecording() {
+  if (!room) return setDemoMessage("Primero conectá ERV a la sala.", true);
+  demoBuffer = [];
+  previousDemoBallSpeed = null;
+  demoRecording = true;
+  updateDemoStatus();
+  setDemoMessage("Grabando tus movimientos. Cuando termines una secuencia buena, pulsá «Guardar jugada buena». Si cometés un error, descartá esa grabación.");
+}
+
+function savePositiveDemo() {
+  if (!demoRecording || demoBuffer.length < 12) return;
+  const accepted = demoBuffer.filter((sample, index) => index % 2 === 0);
+  demoMemory.push(...accepted);
+  if (!persistDemoMemory()) {
+    demoMemory.splice(Math.max(0, demoMemory.length - accepted.length), accepted.length);
+    return;
+  }
+  const saved = accepted.length;
+  demoBuffer = [];
+  demoRecording = false;
+  previousDemoBallSpeed = null;
+  updateDemoStatus();
+  setDemoMessage("Guardada como demostración positiva: " + saved + " ejemplos. ERV ya puede consultarla durante el partido.");
+}
+
+function discardDemo() {
+  demoBuffer = [];
+  demoRecording = false;
+  previousDemoBallSpeed = null;
+  updateDemoStatus();
+  setDemoMessage("Grabación descartada. No se añadió a la memoria.");
+}
+
+function learnedDemoAction(observation) {
+  if (demoMemory.length < 12) return null;
+  const candidates = [];
+  for (let i = Math.max(0, demoMemory.length - 5000); i < demoMemory.length; i += 1) {
+    const sample = demoMemory[i];
+    let d = 0;
+    for (let j = 0; j < observation.length; j += 1) {
+      const delta = observation[j] - sample.o[j];
+      d += delta * delta * (j < 4 ? 1.3 : 1);
+    }
+    candidates.push({ d, a: sample.a });
+  }
+  candidates.sort((a, b) => a.d - b.d);
+  const nearest = candidates.slice(0, 7);
+  if (!nearest.length || nearest[0].d > 1.7) return null;
+  const weights = nearest.map(x => 1 / (0.025 + x.d));
+  const total = weights.reduce((a, b) => a + b, 0);
+  const vote = [0, 0, 0];
+  nearest.forEach((item, i) => item.a.forEach((v, j) => vote[j] += v * weights[i]));
+  return {
+    dx: Math.abs(vote[0] / total) < 0.35 ? 0 : Math.sign(vote[0]),
+    dy: Math.abs(vote[1] / total) < 0.35 ? 0 : Math.sign(vote[1]),
+    kick: vote[2] / total > 0.38
+  };
+}
+
+function exportDemoMemory() {
+  const blob = new Blob([JSON.stringify({version:1,createdAt:new Date().toISOString(),samples:demoMemory})], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "erv-memoria-jugadas-positivas.json";
+  link.click();
+  URL.revokeObjectURL(url);
+  setDemoMessage("Exportación de respaldo preparada.");
+}
 let botMemory = {
   stuckTicks: 0, cornerTicks: 0, cornerSide: 1, cornerPhase: 0,
   lastX: 0, lastY: 0, lastKickTick: -99, lastMode: "start"
@@ -248,8 +398,15 @@ function decide(self, ball, opponent, teamId) {
   }
 
   const move = direction(self.pos, target, 2.2);
-  botMemory.lastMode = mode;
-  return { dx: move.dx, dy: move.dy, kick, mode };
+  let finalAction = { dx: move.dx, dy: move.dy, kick, mode };
+  if (opponent) {
+    const learned = learnedDemoAction(demoObservation(opponent, ball, self, teamId === RED ? BLUE : RED));
+    if (learned && ballDist < 105) {
+      finalAction = { dx: learned.dx, dy: learned.dy, kick: learned.kick || kick, mode: "positive-demo-imitation" };
+    }
+  }
+  botMemory.lastMode = finalAction.mode;
+  return finalAction;
 }
 function chooseTeamForBot(currentRoom) {
   const myId = currentRoom.currentPlayerId;
@@ -301,6 +458,10 @@ function controlBot(currentRoom) {
 
     const opponentDisc = enemy ? currentRoom.getPlayerDisc(enemy.id, true) : null;
     const opponent = opponentDisc?.pos && opponentDisc?.speed ? opponentDisc : null;
+    if (opponent) {
+      const enemyPlayer = enemy;
+      if (demoRecording) captureHumanDemo(currentRoom, self, ball, enemyPlayer);
+    }
     const action = decide(self, ball, opponent, me.team.id);
     const key = API.Utils.keyState(action.dx, action.dy, action.kick);
     if (key !== lastKey) {
@@ -392,6 +553,9 @@ async function joinRoom(event) {
           joinHandle = null;
           tickCounter = 0;
           lastKey = -1;
+          demoRecording = false;
+          demoBuffer = [];
+          updateDemoStatus();
           botMemory = { stuckTicks: 0, cornerTicks: 0, cornerSide: 1, cornerPhase: 0, lastX: 0, lastY: 0, lastKickTick: -99, lastMode: "start" };
           joinedRoom.onGameTick = () => controlBot(joinedRoom);
           setStatus("Conectado a la sala", "online");
@@ -496,4 +660,9 @@ async function initializeHaxBall() {
 $("joinForm").addEventListener("submit", joinRoom);
 $("leaveButton").addEventListener("click", leaveRoom);
 $("chatForm").addEventListener("submit", sendChat);
+$("demoStart").addEventListener("click", startDemoRecording);
+$("demoSave").addEventListener("click", savePositiveDemo);
+$("demoDiscard").addEventListener("click", discardDemo);
+$("demoExport").addEventListener("click", exportDemoMemory);
+loadDemoMemory();
 initializeHaxBall();
