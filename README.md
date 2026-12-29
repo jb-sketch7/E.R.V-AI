@@ -1,33 +1,31 @@
 # ERV — HaxBall 1v1 AI
 
-A separate HaxBall 1v1 bot project. The old ERV bot and ERV-APP are not modified.
+A separate HaxBall 1v1 project. The old ERV bot and ERV-APP are not modified.
 
 ## Web panel
 
-Open the deployed Render page, paste an existing HaxBall room link, and configure:
-- Bot display name
-- Avatar
-- Country flag
-- Optional room password
+Open the deployed Render page, paste an existing HaxBall room link, and configure the bot's name, avatar, country flag, and optional room password.
 
-Press **Entrar con ERV** to connect. The chat box sends the exact text entered from ERV into the connected HaxBall room. **Salir de la sala** disconnects it.
+Press **Entrar con ERV** to join. The chat box sends the text you enter as ERV's chat message. **Salir de la sala** disconnects the bot.
 
-The room link must be a HaxBall URL containing a room code in the `c=` query parameter. The service uses node-haxball's client-room API; joining an existing room does not require a room-host token. CAPTCHA-protected rooms may still require a client token and are not automatically bypassed.
+The link must be a HaxBall URL containing the room code in its `c=` query parameter.
 
-Use the bot only in private or practice rooms with the host's permission. Do not use it in public ranked rooms.
+**Keep the browser tab open while ERV is connected.** The bot's HaxBall client, WebRTC connection, movement and chat run in the browser. Render serves the page and relays HaxBall's signaling traffic; it does not run the match connection itself.
+
+Use ERV only in private or practice rooms where the host allows it. Do not use it in public ranked rooms.
 
 ## Architecture
 
-- **Live room:** Node.js + node-haxball client connection; ERV joins an existing room as a player.
-- **Dashboard:** Express app with room join/leave and chat controls.
-- **Brain:** Predictive interception fallback and optional policy inference from the model registry.
-- **Training:** GitHub Actions PPO/self-play workflow, separate from the live web process.
+- **Browser client:** the official node-haxball browser API handles room joining, identity, WebRTC, player input and chat.
+- **Signaling relay:** the Express/WS service forwards HaxBall's client HTTP and WebSocket signaling requests.
+- **Movement:** a lightweight predictive-interception and pressure baseline runs on browser game ticks.
+- **Training code:** the repository includes a separate PPO/self-play training experiment; its weights are not currently wired into this browser controller.
 
 ## Current limitations
 
-- This initial client integration is a baseline; it needs a real-room test for WebRTC connectivity, room-specific behavior, and control orientation.
-- Some rooms may reject bots, require a CAPTCHA token, or block automated clients.
-- A published training checkpoint is not currently guaranteed to exist. The page reports neither a champion status nor a guaranteed win rate.
+- The browser client and signaling relay have been deployed, but a successful join to a real room must still be confirmed with a user-owned private test room.
+- Some rooms may reject automated clients, require CAPTCHA, be full, be password-protected, or be unreachable due to host/network WebRTC restrictions.
+- The current browser movement logic is a baseline, not a verified competitive model. No win-rate or champion claim is made.
 
 ## Local run
 
