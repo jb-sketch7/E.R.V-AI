@@ -201,23 +201,25 @@ function decide(self, ball, opponent, teamId) {
     }
   } else {
     const intercept = predictIntercept(self, ball, opponent);
-    if (ownDistance > 42) {
+    if (aiIntent === "hold") {
+      target = { x: self.pos.x, y: self.pos.y };
+    } else if (aiIntent === "intercept" || ownDistance > 42) {
       target = {
         x: clamp(intercept.x, -355, 355),
         y: clamp(intercept.y, -165, 165)
       };
     } else {
-      // Carry forward with tiny corrections; no wide self-pass detours.
-      const forwardX = ball.pos.x - attackDir * 15;
-      const laneY = clamp(-ball.pos.y * 0.12, -16, 16);
+      // AI-approved close control: no wide self-pass detours.
+      const forwardX = ball.pos.x - attackDir * (aiIntent === "escape" ? 12 : 15);
+      const laneY = clamp(-ball.pos.y * (aiIntent === "escape" ? 0.16 : 0.12), -14, 14);
       target = {
         x: clamp(forwardX, -355, 355),
         y: clamp(ball.pos.y + laneY, -165, 165)
       };
       const ballInFront = (ball.pos.x - self.pos.x) * attackDir > -5;
-      const nearBall = ownDistance < 32;
+      const nearBall = ownDistance < (aiIntent === "carry" || aiIntent === "escape" ? 46 : 32);
       const goalAhead = (enemyGoalX - ball.pos.x) * attackDir > 0;
-      if (nearBall && ballInFront && goalAhead) kick = true;
+      if (nearBall && ballInFront && goalAhead && aiIntent !== "escape") kick = true;
     }
   }
 
