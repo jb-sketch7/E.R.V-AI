@@ -6,6 +6,9 @@
   <meta name="theme-color" content="#f7f8fa">
   <title>ERV — HaxBall Bot</title>
   <link rel="stylesheet" href="/styles.css">
+  <script defer src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/json5.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/examples_web/src/vendor/pako-jszip.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/gh/wxyz-abcd/node-haxball@latest/src/api.js"></script>
 </head>
 <body>
   <main class="wrap">
@@ -65,7 +68,7 @@
 
         <div class="actions">
           <button class="primary" id="joinButton" type="submit">Entrar con ERV <span>→</span></button>
-          <button class="secondary" id="leaveButton" type="button">Salir de la sala</button>
+          <button class="secondary" id="leaveButton" type="button" disabled>Salir de la sala</button>
         </div>
       </form>
       <p class="message" id="roomMessage" aria-live="polite">Pegá el enlace de una sala para conectar el bot.</p>
@@ -77,15 +80,15 @@
         <span class="chat-hint">Máximo 140 caracteres</span>
       </div>
       <form id="chatForm" class="chat-form">
-        <input id="chatMessage" type="text" maxlength="140" placeholder="Escribí algo… por ejemplo: hola" autocomplete="off">
-        <button class="primary" id="sendButton" type="submit">Enviar</button>
+        <input id="chatMessage" type="text" maxlength="140" placeholder="Escribí algo… por ejemplo: hola" autocomplete="off" disabled>
+        <button class="primary" id="sendButton" type="submit" disabled>Enviar</button>
       </form>
       <div class="chat-log" id="chatLog" aria-live="polite"><span class="muted">Los mensajes enviados aparecerán aquí.</span></div>
     </section>
 
-    <p class="notice">Usá ERV solo en salas privadas o de práctica con permiso del anfitrión. No lo uses en salas públicas ranqueadas.</p>
+    <p class="notice">Mantené esta pestaña abierta mientras ERV juega: el movimiento y la conexión WebRTC funcionan desde tu navegador. Usalo solo en salas privadas o de práctica con permiso del anfitrión.</p>
     <footer><span>ERV HAXBALL BOT</span><a href="https://github.com/jb-sketch7/E.R.V-AI" target="_blank" rel="noreferrer">GitHub ↗</a></footer>
   </main>
-  <script src="/app.js" defer></script>
+  <script defer src="/app.js"></script>
 </body>
 </html>
