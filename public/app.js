@@ -252,14 +252,14 @@ function renderAiStatus() {
   if (!state) return;
   if (aiDirective && Date.now() - aiDirective.receivedAt < 6500) {
     const d = aiDirective.decision;
-    state.textContent = "Qwen activo · " + d.intent + " · " + Math.round(d.confidence * 100) + "%";
+    state.textContent = "Groq activo · " + d.intent + " · " + Math.round(d.confidence * 100) + "%";
     $("aiReason").textContent = d.reason + (d.coaching ? " — " + d.coaching : "");
   } else if (aiLastError) {
-    state.textContent = "Qwen sin respuesta · motor local activo";
+    state.textContent = "Groq sin respuesta · motor local activo";
     $("aiReason").textContent = aiLastError;
   } else {
     state.textContent = "Esperando análisis en vivo…";
-    $("aiReason").textContent = "El motor local mantiene el control mientras Qwen analiza la partida.";
+    $("aiReason").textContent = "El motor local mantiene el control mientras Groq analiza la partida.";
   }
   $("aiStats").textContent = "Análisis: " + aiTelemetry.decisions + " · Correcciones registradas: " + aiTelemetry.mistakes + " · Recuperaciones: " + aiTelemetry.saves;
 }
@@ -269,7 +269,7 @@ async function checkAiStatus() {
     const r = await fetch("/api/ai/status", { cache: "no-store" });
     const data = await r.json();
     if (!data.configured) {
-      aiLastError = "Falta QWEN_API_KEY en las variables de entorno de Render.";
+      aiLastError = "Falta GROQ_API_KEY en las variables de entorno de Render.";
       renderAiStatus();
     } else {
       $("aiModel").textContent = "Modelo: " + data.model;
@@ -322,7 +322,7 @@ function observeAndAskAI(currentRoom, self, ball, opponent, localAction, teamId)
     signal: AbortSignal.timeout(10500)
   }).then(async response => {
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "Qwen HTTP " + response.status);
+    if (!response.ok) throw new Error(data.error || "Groq HTTP " + response.status);
     aiDirective = { decision: data.decision, receivedAt: Date.now() };
     aiLastError = "";
     aiTelemetry.decisions += 1;
@@ -333,7 +333,7 @@ function observeAndAskAI(currentRoom, self, ball, opponent, localAction, teamId)
     previousAiMode = data.decision.intent;
     renderAiStatus();
   }).catch(error => {
-    aiLastError = error.message || "Qwen no respondió.";
+    aiLastError = error.message || "Groq no respondió.";
     renderAiStatus();
   }).finally(() => {
     aiRequestPending = false;
