@@ -57,16 +57,16 @@ app.use(express.json({ limit: "24kb" }));
 const aiRequestTimes = new Map();
 app.get("/api/ai/status", (_req, res) => {
   res.json({
-    configured: Boolean(process.env.QWEN_API_KEY),
-    provider: "Qwen",
-    model: process.env.QWEN_MODEL || "qwen-plus",
+    configured: Boolean(process.env.GROQ_API_KEY),
+    provider: "Groq",
+    model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
     mode: "live-tactical-observer"
   });
 });
 
 app.post("/api/ai/decision", async (req, res) => {
-  const apiKey = process.env.QWEN_API_KEY;
-  if (!apiKey) return res.status(503).json({ error: "Falta configurar QWEN_API_KEY en Render." });
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) return res.status(503).json({ error: "Falta configurar GROQ_API_KEY en Render." });
 
   const now = Date.now();
   const clientKey = req.ip || req.socket.remoteAddress || "unknown";
@@ -82,8 +82,8 @@ app.post("/api/ai/decision", async (req, res) => {
     return res.status(400).json({ error: "Invalid live game snapshot." });
   }
 
-  const base = (process.env.QWEN_BASE_URL || "https://dashscope-intl.aliyuncs.com/compatible-mode/v1").replace(/\/+$/, "");
-  const model = process.env.QWEN_MODEL || "qwen-plus";
+  const base = (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/+$/, "");
+  const model = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
   const system = [
     "You are ERV, a specialist tactical decision assistant for HaxBall. Analyze each live snapshot like a replay frame.",
     "Priorities, in order: protect own goal; stay goal-side of the opponent; challenge possession with controlled body positioning; intercept safely; retain close ball control; choose passes/shots only when supported by the snapshot.",
@@ -111,13 +111,13 @@ app.post("/api/ai/decision", async (req, res) => {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      console.error("Qwen API error:", response.status, JSON.stringify(data).slice(0, 1000));
-      return res.status(502).json({ error: "Qwen API respondió con HTTP " + response.status + "." });
+      console.error("Groq API error:", response.status, JSON.stringify(data).slice(0, 1000));
+      return res.status(502).json({ error: "Groq API respondió con HTTP " + response.status + "." });
     }
     const raw = data.choices?.[0]?.message?.content;
     let decision;
     try { decision = JSON.parse(raw); }
-    catch { return res.status(502).json({ error: "Qwen devolvió una respuesta que no es JSON válido." }); }
+    catch { return res.status(502).json({ error: "Groq devolvió una respuesta que no es JSON válido." }); }
 
     const intents = ["defend", "press", "intercept", "carry", "escape", "hold"];
     if (!intents.includes(decision.intent)) decision.intent = "hold";
