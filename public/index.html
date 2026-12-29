@@ -82,6 +82,22 @@
       <p class="message">Decisiones en cada tick: presión desde el lado del arco, control corto, salidas de esquina y recuperación si queda trabado. No depende de una IA externa.</p>
     </section>
 
+    <section class="card demo-card">
+      <div class="card-title">
+        <div><p class="eyebrow">APRENDIZAJE POR DEMOSTRACIÓN</p><h2>Enseñarle tus jugadas</h2></div>
+        <span class="version" id="demoState">Aprendizaje pausado</span>
+      </div>
+      <p class="message">Jugá 1v1 contra ERV. Grabá una secuencia que te haya salido bien y guardala como positiva. Solo se conservan las secuencias que aceptes; descartá las que tengan errores.</p>
+      <div class="demo-actions">
+        <button class="primary" id="demoStart" type="button" disabled>Grabar jugada buena</button>
+        <button class="secondary" id="demoSave" type="button" disabled>Guardar jugada buena</button>
+        <button class="secondary" id="demoDiscard" type="button" disabled>Descartar grabación</button>
+        <button class="secondary" id="demoExport" type="button">Exportar memoria</button>
+      </div>
+      <p class="ai-stats" id="demoCount">0 ejemplos positivos guardados</p>
+      <p class="message" id="demoMessage" aria-live="polite">Conectá ERV para empezar a grabar tus movimientos.</p>
+    </section>
+
     <section class="card chat-card">
       <div class="card-title">
         <div><p class="eyebrow">MENSAJES</p><h2>Chat de HaxBall</h2></div>
