@@ -21,12 +21,40 @@ function extractRoomId(roomLink) {
   return id;
 }
 
+function describeError(error) {
+  if (error === null || error === undefined) return null;
+  if (typeof error === "string") return error.trim() || null;
+  if (typeof error === "number" || typeof error === "boolean") return String(error);
+  const fields = ["message", "reason", "code", "name", "description"];
+  const values = fields
+    .map((key) => error?.[key])
+    .filter((value) => value !== undefined && value !== null && String(value).trim() !== "")
+    .map((value) => String(value));
+  if (values.length) return values.join(" · ");
+  try {
+    const json = JSON.stringify(error);
+    if (json && json !== "{}") return json;
+  } catch { /* Some library errors are circular. */ }
+  try {
+    return Object.prototype.toString.call(error);
+  } catch {
+    return "Error de conexión sin detalles.";
+  }
+}
+
+function getConnectionStateName(api, state) {
+  const entries = Object.entries(api.ConnectionState || {});
+  const found = entries.find(([, value]) => value === state);
+  return found?.[0] || String(state);
+}
+
 class RoomController {
   constructor() {
     this.brain = new ErvBrain();
     this.haxball = require("node-haxball")();
     this.room = null;
-    this.pendingRoom = null;
+    this.joinHandle = null;
+    this.joinTimer = null;
     this.roomLink = null;
     this.state = "offline";
     this.enabled = false;
@@ -37,6 +65,11 @@ class RoomController {
     this.settings = { name: "ERV", avatar: "17", country: "ar" };
     this.tick = 0;
     this.lastKey = -1;
+  }
+
+  clearJoinTimer() {
+    if (this.joinTimer) clearTimeout(this.joinTimer);
+    this.joinTimer = null;
   }
 
   status() {
@@ -60,7 +93,7 @@ class RoomController {
     try {
       id = extractRoomId(input.roomLink);
     } catch (error) {
-      return { ok: false, error: error.message };
+      return { ok: false, error: describeError(error) || "Enlace de sala no válido." };
     }
 
     const name = String(input.name || "ERV").trim().slice(0, 25) || "ERV";
@@ -71,11 +104,12 @@ class RoomController {
     }
     const password = String(input.password || "").slice(0, 80);
 
-    if (this.room || this.pendingRoom || this.state === "connecting" || this.state === "authenticating") {
+    if (this.room || this.joinHandle || this.state === "connecting" || this.state === "authenticating") {
       this.leave();
     }
 
     const session = ++this.session;
+    this.clearJoinTimer();
     this.state = "authenticating";
     this.enabled = true;
     this.lastError = null;
@@ -89,7 +123,7 @@ class RoomController {
       if (session !== this.session) return { ok: false, error: "La solicitud fue cancelada." };
 
       this.state = "connecting";
-      const pending = this.haxball.Room.join(
+      const handle = this.haxball.Room.join(
         { id, password: password || null, authObj },
         {
           storage: {
@@ -102,42 +136,71 @@ class RoomController {
               room.leave();
               return;
             }
+            this.clearJoinTimer();
+            this.joinHandle = null;
             this.room = room;
-            this.pendingRoom = null;
             this.state = "online";
             this.enabled = true;
+            this.lastError = null;
             this.roomLink = room.link || this.roomLink;
             room.onGameTick = () => this.controlBot(room);
             console.log("ERV joined HaxBall room:", room.name);
           },
           onClose: (error) => {
             if (session !== this.session) return;
+            this.clearJoinTimer();
             this.room = null;
-            this.pendingRoom = null;
+            this.joinHandle = null;
             this.enabled = false;
-            this.state = error ? "error" : "offline";
-            this.lastError = error ? (error.message || String(error)) : null;
-            if (error) console.error("ERV room connection closed:", this.lastError);
+            const detail = describeError(error);
+            const connectionFailure = this.connectionInfo?.name === "ConnectionFailed";
+            this.state = "error";
+            this.lastError = detail ||
+              (connectionFailure
+                ? "HaxBall rechazó o no pudo completar la conexión. Revisá el estado de conexión."
+                : "HaxBall cerró la conexión antes de completar la entrada.");
+            console.error("ERV room connection closed:", {
+              error: detail,
+              connection: this.connectionInfo
+            });
           },
           onConnInfo: (state, extraInfo) => {
             if (session !== this.session) return;
-            this.connectionInfo = state?.toString?.() || String(state);
-            if (state === this.haxball.ConnectionState?.ConnectionFailed && extraInfo) {
-              this.lastError = extraInfo.message || String(extraInfo);
+            const name = getConnectionStateName(this.haxball, state);
+            const detail = describeError(extraInfo);
+            this.connectionInfo = { code: state, name, detail };
+            console.log("ERV HaxBall connection:", name, detail || "");
+            if (name === "ConnectionFailed") {
+              this.lastError = detail || "HaxBall indicó ConnectionFailed sin explicar el motivo.";
             }
           }
         }
       );
-      if (pending?.leave) this.pendingRoom = pending;
-      else if (pending?.room?.leave) this.pendingRoom = pending.room;
+
+      this.joinHandle = handle && typeof handle.cancel === "function" ? handle : null;
+      this.joinTimer = setTimeout(() => {
+        if (session !== this.session || this.room || this.state !== "connecting") return;
+        this.state = "error";
+        this.enabled = false;
+        this.lastError = this.lastError ||
+          "La conexión tardó demasiado y HaxBall no confirmó la entrada. Último estado: " +
+          (this.connectionInfo?.name || "sin respuesta");
+        try { this.joinHandle?.cancel?.(); } catch { /* Join may already be closed. */ }
+        this.joinHandle = null;
+        console.error("ERV room join timeout:", this.lastError);
+      }, 40000);
+
       return { ok: true, message: "Conectando ERV a la sala…" };
     } catch (error) {
+      this.clearJoinTimer();
       if (session === this.session) {
         this.state = "error";
         this.enabled = false;
-        this.lastError = error.message || "No se pudo conectar con HaxBall.";
+        this.joinHandle = null;
+        this.lastError = describeError(error) || "No se pudo conectar con HaxBall.";
       }
-      return { ok: false, error: this.lastError || error.message || "No se pudo conectar." };
+      console.error("ERV room join error:", describeError(error) || "Sin detalles");
+      return { ok: false, error: this.lastError || "No se pudo conectar." };
     }
   }
 
@@ -174,7 +237,8 @@ class RoomController {
         this.lastKey = key;
       }
     } catch (error) {
-      this.lastError = "Error de control: " + (error.message || String(error));
+      this.lastError = "Error de control: " + (describeError(error) || "sin detalles");
+      console.error(this.lastError);
     }
   }
 
@@ -194,23 +258,28 @@ class RoomController {
       this.lastChatAt = now;
       return { ok: true, message: "Mensaje enviado por ERV.", text };
     } catch (error) {
-      return { ok: false, error: error.message || "No se pudo enviar el mensaje." };
+      return { ok: false, error: describeError(error) || "No se pudo enviar el mensaje." };
     }
   }
 
   leave() {
     this.session += 1;
+    this.clearJoinTimer();
     this.enabled = false;
     this.lastKey = -1;
-    const room = this.room || this.pendingRoom;
+    const room = this.room;
+    const joinHandle = this.joinHandle;
     this.room = null;
-    this.pendingRoom = null;
+    this.joinHandle = null;
     if (room?.leave) {
       try { room.leave(); } catch { /* Connection may already be closed. */ }
+    } else if (joinHandle?.cancel) {
+      try { joinHandle.cancel(); } catch { /* Join may already be closed. */ }
     }
     this.state = "offline";
     this.roomLink = null;
     this.connectionInfo = null;
+    this.lastError = null;
     return { ok: true, message: "ERV salió de la sala." };
   }
 
