@@ -9,13 +9,10 @@ let sessionId = 0;
 let tickCounter = 0;
 let lastKey = -1;
 let lastChatAt = 0;
-let lastAiRequestAt = 0;
-let aiRequestPending = false;
-let aiDirective = null;
-let aiLastError = "";
-let aiTelemetry = { mistakes: 0, saves: 0, decisions: 0, events: [] };
-let previousPossession = false;
-let previousAiMode = "";
+let botMemory = {
+  stuckTicks: 0, cornerTicks: 0, cornerSide: 1, cornerPhase: 0,
+  lastX: 0, lastY: 0, lastKickTick: -99, lastMode: "start"
+};
 
 function setMessage(message, bad = false) {
   $("roomMessage").textContent = message || "";
@@ -153,191 +150,121 @@ function predictIntercept(self, ball, opponent) {
 function decide(self, ball, opponent, teamId) {
   const attackDir = teamId === RED ? 1 : -1;
   const ownGoal = { x: -attackDir * 370, y: 0 };
-  const enemyGoalX = attackDir * 370;
-  const ownDistance = distance(self.pos, ball.pos);
-  const opponentBallDistance = distance(opponent.pos, ball.pos);
-  const opponentHasBall = opponentBallDistance < 58 &&
-    opponentBallDistance + 8 < ownDistance;
-  const ballThreateningOurHalf = ball.pos.x * attackDir < 105;
-  const opponentThreateningOurHalf = opponent.pos.x * attackDir < 65;
-  const aiIntent = aiDirective && Date.now() - aiDirective.receivedAt < 6500 ? aiDirective.decision.intent : null;
-  const aiForcesDefense = aiIntent === "defend" || aiIntent === "press";
-  const shouldProtectGoal = aiForcesDefense || opponentHasBall || ballThreateningOurHalf || opponentThreateningOurHalf;
+  const enemyGoal = { x: attackDir * 370, y: 0 };
+  const opponentPos = opponent?.pos || { x: -attackDir * 180, y: 0 };
+  const opponentSelfDist = distance(self.pos, opponentPos);
+  const ballDist = distance(self.pos, ball.pos);
+  const opponentBallDist = distance(opponentPos, ball.pos);
+  const opponentHasBall = opponentBallDist < 42 && opponentBallDist + 7 < ballDist;
+  const ballInOurHalf = (ball.pos.x - ownGoal.x) * attackDir < 260;
+  const opponentInOurHalf = (opponentPos.x - ownGoal.x) * attackDir < 300;
+  const corner = Math.abs(ball.pos.x) > 315 && Math.abs(ball.pos.y) > 112;
+
+  const moved = Math.hypot(self.pos.x - botMemory.lastX, self.pos.y - botMemory.lastY);
+  if (moved < 1.15 && ballDist > 30) botMemory.stuckTicks += 1;
+  else botMemory.stuckTicks = Math.max(0, botMemory.stuckTicks - 3);
+  botMemory.lastX = self.pos.x;
+  botMemory.lastY = self.pos.y;
 
   let target;
   let kick = false;
+  let mode = "attack";
 
-  if (shouldProtectGoal) {
-    // First priority: occupy the corridor between the ball/carrier and our net.
-    // This remains active even when the opponent is not touching the ball,
-    // so a quick change of pace cannot pull ERV behind the attacker.
-    const threat = opponentHasBall ? {
-      x: opponent.pos.x + opponent.speed.x * 1.4,
-      y: opponent.pos.y + opponent.speed.y * 1.4
-    } : {
-      x: ball.pos.x + ball.speed.x * 1.8,
-      y: ball.pos.y + ball.speed.y * 1.8
-    };
-    const gx = ownGoal.x - threat.x;
-    const gy = -threat.y;
-    const length = Math.max(1, Math.hypot(gx, gy));
-    const guardDistance = opponentHasBall ? 26 : 58;
-    target = {
-      x: clamp(threat.x + gx / length * guardDistance, -350, 350),
-      y: clamp(threat.y + gy / length * guardDistance, -165, 165)
-    };
-
-    // When close enough, step into the carrier's path to contest possession.
-    if (opponentHasBall && distance(self.pos, threat) < 52) {
-      const bodyGap = 15;
-      target = {
-        x: clamp(threat.x + gx / length * bodyGap, -350, 350),
-        y: clamp(threat.y + gy / length * bodyGap, -165, 165)
-      };
-      kick = ownDistance < 36;
-    } else if (ownDistance < 34 && !opponentHasBall) {
-      // Clear/challenge only if the ball is actually within reach.
+  // Kickoff/restart: attack the stationary centre ball immediately.
+  const centreRestart = distance(ball.pos, { x: 0, y: 0 }) < 26 &&
+    Math.hypot(ball.speed.x, ball.speed.y) < 0.75;
+  if (centreRestart) {
+    target = { x: ball.pos.x - attackDir * 8, y: ball.pos.y };
+    mode = "kickoff";
+    if (ballDist < 31 && tickCounter - botMemory.lastKickTick >= 3) {
       kick = true;
+      botMemory.lastKickTick = tickCounter;
     }
-  } else {
-    const intercept = predictIntercept(self, ball, opponent);
-    if (aiIntent === "hold") {
-      target = { x: self.pos.x, y: self.pos.y };
-    } else if (aiIntent === "intercept" || ownDistance > 42) {
-      target = {
-        x: clamp(intercept.x, -355, 355),
-        y: clamp(intercept.y, -165, 165)
-      };
-    } else {
-      // AI-approved close control: no wide self-pass detours.
-      const forwardX = ball.pos.x - attackDir * (aiIntent === "escape" ? 12 : 15);
-      const laneY = clamp(-ball.pos.y * (aiIntent === "escape" ? 0.16 : 0.12), -14, 14);
-      target = {
-        x: clamp(forwardX, -355, 355),
-        y: clamp(ball.pos.y + laneY, -165, 165)
-      };
-      const ballInFront = (ball.pos.x - self.pos.x) * attackDir > -5;
-      const nearBall = ownDistance < (aiIntent === "carry" || aiIntent === "escape" ? 46 : 32);
-      const goalAhead = (enemyGoalX - ball.pos.x) * attackDir > 0;
-      if (nearBall && ballInFront && goalAhead && aiIntent !== "escape") kick = true;
-    }
-  }
-
-  // A slightly wider deadzone avoids direction flicker and unnecessary sliding.
-  const move = direction(self.pos, target, 8);
-  return { dx: move.dx, dy: move.dy, kick };
-}
-function loadAiTelemetry() {
-  try {
-    const saved = JSON.parse(localStorage.getItem("erv_ai_learning_v1") || "{}");
-    aiTelemetry = {
-      mistakes: Number(saved.mistakes) || 0,
-      saves: Number(saved.saves) || 0,
-      decisions: Number(saved.decisions) || 0,
-      events: Array.isArray(saved.events) ? saved.events.slice(-12) : []
+  } else if (opponentHasBall && (ballInOurHalf || opponentInOurHalf || opponentSelfDist < 125)) {
+    // Pressure from goal-side: keep ERV between the carrier and its own net.
+    mode = "press";
+    const gx = ownGoal.x - opponentPos.x;
+    const gy = -opponentPos.y;
+    const gl = Math.max(1, Math.hypot(gx, gy));
+    const bodyGap = opponentSelfDist < 48 ? 17 : 29;
+    target = {
+      x: clamp(opponentPos.x + gx / gl * bodyGap, -355, 355),
+      y: clamp(opponentPos.y + gy / gl * bodyGap, -166, 166)
     };
-  } catch { /* Ignore corrupted local learning data. */ }
-}
-
-function recordAiEvent(type, detail) {
-  aiTelemetry[type] = (aiTelemetry[type] || 0) + 1;
-  aiTelemetry.events.push({ at: Date.now(), type, detail: String(detail || "").slice(0, 100) });
-  aiTelemetry.events = aiTelemetry.events.slice(-12);
-  try { localStorage.setItem("erv_ai_learning_v1", JSON.stringify(aiTelemetry)); } catch { /* Storage may be unavailable. */ }
-  renderAiStatus();
-}
-
-function renderAiStatus() {
-  const state = $("aiState");
-  if (!state) return;
-  if (aiDirective && Date.now() - aiDirective.receivedAt < 6500) {
-    const d = aiDirective.decision;
-    state.textContent = "Groq activo · " + d.intent + " · " + Math.round(d.confidence * 100) + "%";
-    $("aiReason").textContent = d.reason + (d.coaching ? " — " + d.coaching : "");
-  } else if (aiLastError) {
-    state.textContent = "Groq sin respuesta · motor local activo";
-    $("aiReason").textContent = aiLastError;
+    if (ballDist < 30 && tickCounter - botMemory.lastKickTick >= 3) {
+      kick = true;
+      botMemory.lastKickTick = tickCounter;
+    }
+  } else if (corner && (ball.pos.x * attackDir > 0 || ballInOurHalf)) {
+    // Corner exit: choose the opponent's open side, stay behind the ball, then cut inside.
+    mode = "corner-rfs";
+    botMemory.cornerTicks += 1;
+    if (botMemory.cornerTicks === 1 || botMemory.cornerTicks % 16 === 0) {
+      botMemory.cornerSide = opponentPos.y >= ball.pos.y ? -1 : 1;
+    }
+    if (botMemory.cornerTicks % 9 === 0) botMemory.cornerPhase = 1 - botMemory.cornerPhase;
+    const side = botMemory.cornerSide;
+    const phase = botMemory.cornerPhase;
+    target = {
+      x: clamp(ball.pos.x - attackDir * (phase ? 12 : 24), -350, 350),
+      y: clamp(ball.pos.y + side * (phase ? 27 : 43), -145, 145)
+    };
+    const exitPoint = { x: ball.pos.x + attackDir * 38, y: target.y };
+    const laneOpen = distance(opponentPos, exitPoint) > 47;
+    if (ballDist < 31 && laneOpen && tickCounter - botMemory.lastKickTick >= 4) {
+      kick = true;
+      botMemory.lastKickTick = tickCounter;
+    }
+    if (distance(ball.pos, { x: 0, y: 0 }) < 250) botMemory.cornerTicks = 0;
   } else {
-    state.textContent = "Esperando análisis en vivo…";
-    $("aiReason").textContent = "El motor local mantiene el control mientras Groq analiza la partida.";
-  }
-  $("aiStats").textContent = "Análisis: " + aiTelemetry.decisions + " · Correcciones registradas: " + aiTelemetry.mistakes + " · Recuperaciones: " + aiTelemetry.saves;
-}
-
-async function checkAiStatus() {
-  try {
-    const r = await fetch("/api/ai/status", { cache: "no-store" });
-    const data = await r.json();
-    if (!data.configured) {
-      aiLastError = "Falta GROQ_API_KEY en las variables de entorno de Render.";
-      renderAiStatus();
+    botMemory.cornerTicks = 0;
+    const intercept = predictIntercept(self, ball, opponent || {
+      pos: { x: -attackDir * 300, y: 0 }, speed: { x: 0, y: 0 }
+    });
+    if (ballDist >= 38) {
+      mode = "intercept";
+      target = {
+        x: clamp(intercept.x - attackDir * 5, -355, 355),
+        y: clamp(intercept.y, -166, 166)
+      };
     } else {
-      $("aiModel").textContent = "Modelo: " + data.model;
+      // Close control: approach from behind the ball and keep it in a forward lane.
+      mode = "carry-bunny";
+      const laneSign = Math.abs(ball.pos.y) < 22
+        ? (opponentPos.y >= ball.pos.y ? -1 : 1)
+        : -Math.sign(ball.pos.y);
+      target = {
+        x: clamp(ball.pos.x - attackDir * 20, -350, 350),
+        y: clamp(ball.pos.y + laneSign * (botMemory.cornerPhase ? 13 : 7), -160, 160)
+      };
+      const goalLane = Math.abs(ball.pos.y) < 112;
+      const opponentBlocks = opponentSelfDist < 74 && Math.abs(opponentPos.y - ball.pos.y) < 42;
+      if (ballDist < 29 && goalLane && !opponentBlocks &&
+          tickCounter - botMemory.lastKickTick >= 4) {
+        kick = true;
+        botMemory.lastKickTick = tickCounter;
+      }
+      if (tickCounter % 7 === 0) botMemory.cornerPhase = 1 - botMemory.cornerPhase;
     }
-  } catch {
-    aiLastError = "No se pudo comprobar la conexión con el servicio de IA.";
-    renderAiStatus();
   }
-}
 
-function observeAndAskAI(currentRoom, self, ball, opponent, localAction, teamId) {
-  const now = Date.now();
-  const hasPossession = distance(self.pos, ball.pos) < 34;
-  if (previousPossession && !hasPossession && distance(opponent.pos, ball.pos) < 48) {
-    recordAiEvent("mistakes", "Pérdida de posesión bajo presión");
-  } else if (!previousPossession && hasPossession) {
-    recordAiEvent("saves", "Recuperación de la pelota");
-  }
-  previousPossession = hasPossession;
-
-  if (aiRequestPending || now - lastAiRequestAt < 1500) return;
-  lastAiRequestAt = now;
-  aiRequestPending = true;
-
-  const players = (currentRoom.players || []).filter(p => p.team?.id > 0).map(p => {
-    const disc = currentRoom.getPlayerDisc(p.id, true);
-    return disc?.pos && disc?.speed ? {
-      team: p.team.id === teamId ? "ours" : "opponent",
-      x: Math.round(disc.pos.x), y: Math.round(disc.pos.y),
-      vx: Number(disc.speed.x.toFixed(2)), vy: Number(disc.speed.y.toFixed(2))
-    } : null;
-  }).filter(Boolean);
-  const snapshot = {
-    game: "HaxBall 1v1",
-    tick: tickCounter,
-    side: teamId === RED ? "red" : "blue",
-    self: { x: Math.round(self.pos.x), y: Math.round(self.pos.y), vx: Number(self.speed.x.toFixed(2)), vy: Number(self.speed.y.toFixed(2)) },
-    ball: { x: Math.round(ball.pos.x), y: Math.round(ball.pos.y), vx: Number(ball.speed.x.toFixed(2)), vy: Number(ball.speed.y.toFixed(2)) },
-    opponent: { x: Math.round(opponent.pos.x), y: Math.round(opponent.pos.y), vx: Number(opponent.speed.x.toFixed(2)), vy: Number(opponent.speed.y.toFixed(2)) },
-    players,
-    localMotor: localAction,
-    currentDirective: aiDirective?.decision?.intent || "none",
-    recentLearning: { mistakes: aiTelemetry.mistakes, saves: aiTelemetry.saves, events: aiTelemetry.events.slice(-6) }
-  };
-
-  fetch("/api/ai/decision", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ snapshot }),
-    signal: AbortSignal.timeout(10500)
-  }).then(async response => {
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "Groq HTTP " + response.status);
-    aiDirective = { decision: data.decision, receivedAt: Date.now() };
-    aiLastError = "";
-    aiTelemetry.decisions += 1;
-    try { localStorage.setItem("erv_ai_learning_v1", JSON.stringify(aiTelemetry)); } catch { /* Ignore. */ }
-    if (previousAiMode && previousAiMode !== data.decision.intent) {
-      recordAiEvent("mistakes", "Cambio táctico: " + previousAiMode + " → " + data.decision.intent);
+  // Recovery route breaks repeated wall-facing inputs and stationary loops.
+  if (botMemory.stuckTicks > 12) {
+    const side = opponentPos.y >= self.pos.y ? -1 : 1;
+    target = {
+      x: clamp(self.pos.x + attackDir * 34, -340, 340),
+      y: clamp(self.pos.y + side * 42, -150, 150)
+    };
+    mode = "unstick";
+    if (ballDist < 31 && tickCounter - botMemory.lastKickTick >= 4) {
+      kick = true;
+      botMemory.lastKickTick = tickCounter;
     }
-    previousAiMode = data.decision.intent;
-    renderAiStatus();
-  }).catch(error => {
-    aiLastError = error.message || "Groq no respondió.";
-    renderAiStatus();
-  }).finally(() => {
-    aiRequestPending = false;
-  });
+  }
+
+  const move = direction(self.pos, target, 4.5);
+  botMemory.lastMode = mode;
+  return { dx: move.dx, dy: move.dy, kick, mode };
 }
 
 function chooseTeamForBot(currentRoom) {
@@ -386,13 +313,11 @@ function controlBot(currentRoom) {
     const enemy = (currentRoom.players || []).find((p) =>
       p.id !== currentRoom.currentPlayerId && p.team?.id > 0 && p.team.id !== me.team.id
     );
-    if (!self?.pos || !self?.speed || !ball?.pos || !ball?.speed || !enemy) return;
+    if (!self?.pos || !self?.speed || !ball?.pos || !ball?.speed) return;
 
-    const opponent = currentRoom.getPlayerDisc(enemy.id, true);
-    if (!opponent?.pos || !opponent?.speed) return;
-
+    const opponentDisc = enemy ? currentRoom.getPlayerDisc(enemy.id, true) : null;
+    const opponent = opponentDisc?.pos && opponentDisc?.speed ? opponentDisc : null;
     const action = decide(self, ball, opponent, me.team.id);
-    observeAndAskAI(currentRoom, self, ball, opponent, action, me.team.id);
     const key = API.Utils.keyState(action.dx, action.dy, action.kick);
     if (key !== lastKey) {
       currentRoom.setKeyState(key);
@@ -483,10 +408,8 @@ async function joinRoom(event) {
           joinHandle = null;
           tickCounter = 0;
           lastKey = -1;
+          botMemory = { stuckTicks: 0, cornerTicks: 0, cornerSide: 1, cornerPhase: 0, lastX: 0, lastY: 0, lastKickTick: -99, lastMode: "start" };
           joinedRoom.onGameTick = () => controlBot(joinedRoom);
-          aiDirective = null;
-          aiLastError = "";
-          renderAiStatus();
           setStatus("Conectado a la sala", "online");
           setMessage("ERV entró en " + (joinedRoom.name || "la sala") + ". Dejá esta pestaña abierta mientras juega.");
           logMessage("ERV se unió a " + (joinedRoom.name || "la sala") + ".");
@@ -586,9 +509,6 @@ async function initializeHaxBall() {
   return API;
 }
 
-loadAiTelemetry();
-checkAiStatus();
-setInterval(renderAiStatus, 2000);
 $("joinForm").addEventListener("submit", joinRoom);
 $("leaveButton").addEventListener("click", leaveRoom);
 $("chatForm").addEventListener("submit", sendChat);
