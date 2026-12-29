@@ -689,8 +689,6 @@ async function initializeHaxBall() {
 $("joinForm").addEventListener("submit", joinRoom);
 $("leaveButton").addEventListener("click", leaveRoom);
 $("chatForm").addEventListener("submit", sendChat);
-$("demoStart").addEventListener("click", startDemoRecording);
-$("demoSave").addEventListener("click", savePositiveDemo);
 $("demoDiscard").addEventListener("click", discardDemo);
 $("demoExport").addEventListener("click", exportDemoMemory);
 $("demoImport").addEventListener("click", () => $("demoImportFile").click());
