@@ -11,11 +11,13 @@ let lastKey = -1;
 let lastChatAt = 0;
 
 const DEMO_MEMORY_KEY = "erv-positive-demonstrations-v1";
-let demoRecording = false;
 let demoBuffer = [];
 let demoMemory = [];
 let previousDemoBallSpeed = null;
 let demoLastSaveAt = 0;
+let demoPending = [];
+let demoLastCaptureTick = -99;
+let demoStats = { positive: 0, negative: 0 };
 
 function loadDemoMemory() {
   try {
@@ -46,107 +48,113 @@ function setDemoMessage(message, bad = false) {
 function updateDemoStatus() {
   const count = $("demoCount");
   const state = $("demoState");
-  if (count) count.textContent = demoMemory.length.toLocaleString("es-AR") + " ejemplos positivos guardados";
-  if (state) state.textContent = demoRecording ? "Grabando tu 1v1…" : "Aprendizaje pausado";
+  const positive = demoMemory.filter(x => (x.label ?? 1) > 0).length;
+  const negative = demoMemory.filter(x => x.label < 0).length;
+  if (count) count.textContent = positive.toLocaleString("es-AR") + " aciertos · " + negative.toLocaleString("es-AR") + " errores analizados";
+  if (state) state.textContent = room ? "Aprendiendo en vivo" : "Aprendizaje en espera";
   const start = $("demoStart");
   const save = $("demoSave");
   const discard = $("demoDiscard");
-  if (start) start.disabled = demoRecording || !room;
-  if (save) save.disabled = !demoRecording || demoBuffer.length < 12;
-  if (discard) discard.disabled = !demoRecording && !demoBuffer.length;
+  if (start) start.disabled = true;
+  if (save) save.disabled = true;
+  if (discard) discard.disabled = !demoBuffer.length;
 }
 
 function demoObservation(human, ball, bot, humanTeam) {
   const attack = humanTeam === RED ? 1 : -1;
-  const scale = [1 / 420, 1 / 200];
   return [
-    attack * human.pos.x * scale[0], human.pos.y * scale[1],
+    attack * human.pos.x / 420, human.pos.y / 200,
     attack * human.speed.x / 10, human.speed.y / 10,
-    attack * (ball.pos.x - human.pos.x) * scale[0], (ball.pos.y - human.pos.y) * scale[1],
+    attack * (ball.pos.x - human.pos.x) / 420, (ball.pos.y - human.pos.y) / 200,
     attack * ball.speed.x / 10, ball.speed.y / 10,
-    attack * (bot.pos.x - human.pos.x) * scale[0], (bot.pos.y - human.pos.y) * scale[1],
+    attack * (bot.pos.x - human.pos.x) / 420, (bot.pos.y - human.pos.y) / 200,
     attack * bot.speed.x / 10, bot.speed.y / 10
   ];
 }
 
 function captureHumanDemo(currentRoom, bot, ball, enemy) {
-  if (!demoRecording || !enemy) return;
+  if (!enemy) return;
   const human = currentRoom.getPlayerDisc(enemy.id, true);
   if (!human?.pos || !human?.speed) return;
-  const ballDistance = distance(human.pos, ball.pos);
   const speedChange = previousDemoBallSpeed
-    ? Math.hypot(ball.speed.x - previousDemoBallSpeed.x, ball.speed.y - previousDemoBallSpeed.y)
-    : 0;
+    ? Math.hypot(ball.speed.x - previousDemoBallSpeed.x, ball.speed.y - previousDemoBallSpeed.y) : 0;
   previousDemoBallSpeed = { x: ball.speed.x, y: ball.speed.y };
-  const dx = Math.abs(human.speed.x) > 0.65 ? Math.sign(human.speed.x) : 0;
-  const dy = Math.abs(human.speed.y) > 0.65 ? Math.sign(human.speed.y) : 0;
-  const kick = ballDistance < 38 && speedChange > 1.05 ? 1 : 0;
-  demoBuffer.push({
-    o: demoObservation(human, ball, bot, enemy.team.id),
-    a: [dx, dy, kick],
-    t: Date.now()
-  });
-  if (demoBuffer.length > 18000) demoBuffer.shift();
-  if (demoBuffer.length % 15 === 0) updateDemoStatus();
+  if (tickCounter % 6 === 0 && tickCounter !== demoLastCaptureTick) {
+    demoLastCaptureTick = tickCounter;
+    const attack = enemy.team.id === RED ? 1 : -1;
+    demoPending.push({
+      o: demoObservation(human, ball, bot, enemy.team.id),
+      a: [Math.abs(human.speed.x) > .65 ? Math.sign(human.speed.x) : 0,
+          Math.abs(human.speed.y) > .65 ? Math.sign(human.speed.y) : 0,
+          distance(human.pos, ball.pos) < 38 && speedChange > 1.05 ? 1 : 0],
+      bx: ball.pos.x, by: ball.pos.y, attack, due: tickCounter + 18
+    });
+  }
+  const remaining = [];
+  for (const sample of demoPending) {
+    if (tickCounter < sample.due) { remaining.push(sample); continue; }
+    const progress = (ball.pos.x - sample.bx) * sample.attack;
+    const towardGoal = ball.speed.x * sample.attack;
+    const closeToBall = Math.hypot(sample.o[4], sample.o[5]) < .11;
+    let label = 0;
+    if (progress > 24 || (closeToBall && towardGoal > 2.2)) label = 1;
+    else if (progress < -24 || (closeToBall && towardGoal < -2.2)) label = -1;
+    if (label) {
+      demoMemory.push({ o: sample.o, a: sample.a, label, t: Date.now() });
+      demoStats[label > 0 ? "positive" : "negative"]++;
+      if (demoMemory.length > 12000) demoMemory.shift();
+      demoBuffer.push({ o: sample.o, a: sample.a, label, t: Date.now() });
+    }
+  }
+  demoPending = remaining;
+  if (tickCounter % 60 === 0 && demoMemory.length && Date.now() - demoLastSaveAt > 4000) {
+    persistDemoMemory();
+    demoLastSaveAt = Date.now();
+  }
+  if (tickCounter % 30 === 0) updateDemoStatus();
 }
 
 function startDemoRecording() {
-  if (!room) return setDemoMessage("Primero conectá ERV a la sala.", true);
-  demoBuffer = [];
-  previousDemoBallSpeed = null;
-  demoRecording = true;
-  updateDemoStatus();
-  setDemoMessage("Grabando tus movimientos. Cuando termines una secuencia buena, pulsá «Guardar jugada buena». Si cometés un error, descartá esa grabación.");
+  setDemoMessage("El aprendizaje se realiza automáticamente durante el partido.");
 }
-
 function savePositiveDemo() {
-  if (!demoRecording || demoBuffer.length < 12) return;
-  const accepted = demoBuffer.filter((sample, index) => index % 2 === 0);
-  demoMemory.push(...accepted);
-  if (!persistDemoMemory()) {
-    demoMemory.splice(Math.max(0, demoMemory.length - accepted.length), accepted.length);
-    return;
-  }
-  const saved = accepted.length;
-  demoBuffer = [];
-  demoRecording = false;
-  previousDemoBallSpeed = null;
-  updateDemoStatus();
-  setDemoMessage("Guardada como demostración positiva: " + saved + " ejemplos. ERV ya puede consultarla durante el partido.");
+  setDemoMessage("No hace falta guardar manualmente: los resultados se clasifican y guardan automáticamente.");
 }
-
 function discardDemo() {
   demoBuffer = [];
-  demoRecording = false;
-  previousDemoBallSpeed = null;
-  updateDemoStatus();
-  setDemoMessage("Grabación descartada. No se añadió a la memoria.");
+  setDemoMessage("Se limpió el registro temporal; la memoria ya aprendida se conserva.");
 }
 
 function learnedDemoAction(observation) {
-  if (demoMemory.length < 12) return null;
+  if (demoMemory.length < 24) return null;
   const nearest = [];
   for (let i = Math.max(0, demoMemory.length - 5000); i < demoMemory.length; i += 1) {
     const sample = demoMemory[i];
+    if (!Array.isArray(sample.o) || sample.o.length !== observation.length) continue;
     let d = 0;
-    for (let j = 0; j < observation.length; j += 1) {
+    for (let j = 0; j < observation.length; j++) {
       const delta = observation[j] - sample.o[j];
       d += delta * delta * (j < 4 ? 1.3 : 1);
     }
     if (d > 1.7) continue;
-    nearest.push({ d, a: sample.a });
+    nearest.push({ d, a: sample.a, label: sample.label ?? 1 });
     nearest.sort((a, b) => a.d - b.d);
-    if (nearest.length > 7) nearest.pop();
+    if (nearest.length > 9) nearest.pop();
   }
-  if (!nearest.length) return null;
-  const weights = nearest.map(x => 1 / (0.025 + x.d));
+  const good = nearest.filter(x => x.label > 0);
+  const bad = nearest.filter(x => x.label < 0);
+  if (!good.length) return null;
+  const score = list => list.reduce((sum, x) => sum + 1 / (.025 + x.d), 0);
+  const goodScore = score(good), badScore = score(bad);
+  if (badScore > goodScore * .72) return null;
+  const weights = good.map(x => 1 / (.025 + x.d));
   const total = weights.reduce((a, b) => a + b, 0);
   const vote = [0, 0, 0];
-  nearest.forEach((item, i) => item.a.forEach((v, j) => vote[j] += v * weights[i]));
+  good.forEach((item, i) => item.a.forEach((v, j) => vote[j] += v * weights[i]));
   return {
-    dx: Math.abs(vote[0] / total) < 0.35 ? 0 : Math.sign(vote[0]),
-    dy: Math.abs(vote[1] / total) < 0.35 ? 0 : Math.sign(vote[1]),
-    kick: vote[2] / total > 0.38
+    dx: Math.abs(vote[0] / total) < .35 ? 0 : Math.sign(vote[0]),
+    dy: Math.abs(vote[1] / total) < .35 ? 0 : Math.sign(vote[1]),
+    kick: vote[2] / total > .38
   };
 }
 
@@ -423,7 +431,7 @@ function decide(self, ball, opponent, teamId) {
   if (opponent && ballDist < 105 && demoMemory.length >= 12) {
     const learned = learnedDemoAction(demoObservation(opponent, ball, self, teamId === RED ? BLUE : RED));
     if (learned) {
-      finalAction = { dx: learned.dx, dy: learned.dy, kick: learned.kick || kick, mode: "positive-demo-imitation" };
+      finalAction = { dx: -learned.dx, dy: learned.dy, kick: learned.kick || kick, mode: "validated-demo-imitation" };
     }
   }
   botMemory.lastMode = finalAction.mode;
