@@ -149,72 +149,53 @@ function decide(self, ball, opponent, teamId) {
   const enemyGoalX = attackDir * 370;
   const ownDistance = distance(self.pos, ball.pos);
   const opponentBallDistance = distance(opponent.pos, ball.pos);
-  const opponentHasControl = opponentBallDistance < 52 &&
-    opponentBallDistance + 7 < ownDistance;
+  const opponentHasControl = opponentBallDistance < 58 &&
+    opponentBallDistance + 3 < ownDistance;
 
   let target;
   let kick = false;
 
-  // Defensive rule: stay goal-side of the attacker, between them and our net.
-  // This prevents ERV from trailing the opponent or leaving a clear lane to goal.
   if (opponentHasControl) {
-    const leadX = clamp(opponent.pos.x + attackDir * 58, -335, 335);
-    const predictedOpponent = {
-      x: opponent.pos.x + opponent.speed.x * 4,
-      y: opponent.pos.y + opponent.speed.y * 4
-    };
-    const ballLaneY = clamp(
-      ball.pos.y + (predictedOpponent.y - ball.pos.y) * 0.18,
-      -145,
-      145
-    );
+    // Interpose on the straight path from the attacker to our goal.
+    const gx = ownGoalX - opponent.pos.x;
+    const gy = -opponent.pos.y;
+    const length = Math.max(1, Math.hypot(gx, gy));
     target = {
-      x: clamp(leadX + (predictedOpponent.x - opponent.pos.x) * 0.45, -340, 340),
-      y: clamp(ballLaneY, -150, 150)
+      x: clamp(opponent.pos.x + gx / length * 72, -345, 345),
+      y: clamp(opponent.pos.y + gy / length * 72, -155, 155)
     };
-    // If the attacker is already past ERV, recover goal-side immediately.
-    const goalSide = (self.pos.x - opponent.pos.x) * attackDir;
-    if (goalSide < 8) {
-      target.x = clamp(opponent.pos.x + attackDir * 72, -340, 340);
+    // If the ball is closer than the attacker, challenge it instead of waiting.
+    if (ownDistance < opponentBallDistance + 24) {
+      const intercept = predictIntercept(self, ball, opponent);
+      target = { x: intercept.x, y: intercept.y };
     }
-  } else if (ownDistance > 40) {
-    // Intercept the future ball position, not its current coordinates.
-    const intercept = predictIntercept(self, ball, opponent);
-    target = {
-      x: clamp(intercept.x - attackDir * 25, -350, 350),
-      y: clamp(intercept.y, -155, 155)
-    };
   } else {
-    // In possession: get behind the ball on the side away from the enemy goal,
-    // so the next touch travels forward instead of toward our own net.
-    const defenderOffset = opponent.pos.y >= ball.pos.y ? -1 : 1;
-    const shotY = clamp(defenderOffset * 27, -34, 34);
-    target = {
-      x: clamp(ball.pos.x - attackDir * 31, -350, 350),
-      y: clamp(ball.pos.y + shotY * 0.42, -155, 155)
-    };
-
-    const ballAhead = (ball.pos.x - self.pos.x) * attackDir > 1;
-    const distanceToEnemyGoal = Math.abs(enemyGoalX - ball.pos.x);
-    const opponentBlocksLane =
-      Math.abs(opponent.pos.y - shotY) < 23 &&
-      Math.abs(opponent.pos.x - ball.pos.x) < 105;
-    const inShootingRange = distanceToEnemyGoal < 285;
-    const closeControl = ownDistance < 34;
-
-    // Shoot only when ERV is behind the ball and a lane is available.
-    // Aim toward the open side of the goal mouth, not through the defender.
-    if (closeControl && ballAhead && inShootingRange && !opponentBlocksLane) {
-      kick = true;
-      target = {
-        x: clamp(ball.pos.x - attackDir * 22, -350, 350),
-        y: clamp(ball.pos.y + shotY * 0.5, -155, 155)
+    const intercept = predictIntercept(self, ball, opponent);
+    // Always close down the ball; don't abandon it to circle around the opponent.
+    if (ownDistance > 48) {
+      target = { x: intercept.x, y: intercept.y };
+    } else {
+      // Approach from behind the ball relative to the opponent's goal.
+      const side = opponent.pos.y >= ball.pos.y ? -1 : 1;
+      const behind = {
+        x: clamp(ball.pos.x - attackDir * 28, -350, 350),
+        y: clamp(ball.pos.y + side * 13, -155, 155)
       };
+      target = behind;
+
+      const isBehindBall = (self.pos.x - ball.pos.x) * attackDir < -2;
+      const ballMovingForward = ball.speed.x * attackDir > -0.5;
+      const nearBall = ownDistance < 31;
+      const closeToGoal = Math.abs(enemyGoalX - ball.pos.x) < 310;
+      // Kick on contact from the goal-side of the ball. This avoids random
+      // backward taps while making ERV actually challenge and finish chances.
+      if (nearBall && isBehindBall && (ballMovingForward || closeToGoal)) {
+        kick = true;
+      }
     }
   }
 
-  // Fast reaction: movement is recomputed on every game tick.
-  const move = direction(self.pos, target, 5);
+  const move = direction(self.pos, target, 3);
   return { dx: move.dx, dy: move.dy, kick };
 }
 function chooseTeamForBot(currentRoom) {
@@ -316,8 +297,8 @@ async function joinRoom(event) {
   setMessage("Generando identidad del jugador desde este navegador…");
 
   try {
-    await setStatus("Desconectado");
-setMessage("Pegá el enlace de una sala para conectar ERV.");
+    await initializeHaxBall();
+    if (thisSession !== sessionId) return;
     const [, authObj] = await API.Utils.generateAuth();
     if (thisSession !== sessionId) return;
 
