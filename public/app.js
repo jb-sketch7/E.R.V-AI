@@ -1,54 +1,29 @@
 const $ = (id) => document.getElementById(id);
+const RED = 1;
+const BLUE = 2;
 
-async function api(url, options = {}) {
-  const response = await fetch(url, {
-    ...options,
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) }
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "No se pudo completar la solicitud.");
-  return data;
-}
+let API = null;
+let room = null;
+let joinHandle = null;
+let sessionId = 0;
+let tickCounter = 0;
+let lastKey = -1;
+let lastChatAt = 0;
 
 function setMessage(message, bad = false) {
   $("roomMessage").textContent = message || "";
   $("roomMessage").classList.toggle("error", bad);
 }
 
-function paintStatus(room) {
-  const labels = {
-    offline: "Desconectado",
-    authenticating: "Preparando conexión…",
-    connecting: "Conectando…",
-    online: "ERV está en la sala",
-    error: "Error de conexión"
-  };
-  const state = room?.state || "offline";
-  $("statusText").textContent = labels[state] || state;
-  $("statusDot").className = state === "online" ? "online" : state === "error" ? "error" : "";
-  $("joinButton").disabled = state === "connecting" || state === "authenticating";
-  $("leaveButton").disabled = state === "offline";
-  $("sendButton").disabled = state !== "online";
-  $("chatMessage").disabled = state !== "online";
-  if (state === "online") {
-    const identity = [room.playerName, room.avatar ? "avatar " + room.avatar : "", room.country?.toUpperCase()].filter(Boolean).join(" · ");
-    setMessage("Conectado a " + (room.roomName || "la sala") + (identity ? " — " + identity : ""));
-  } else if (state === "error" && room.lastError) {
-    setMessage(room.lastError, true);
-  } else if (state === "connecting" && room.connectionInfo?.name) {
-    setMessage("Estado de red: " + room.connectionInfo.name +
-      (room.connectionInfo.detail ? " — " + room.connectionInfo.detail : ""));
-  }
-}
-
-async function refresh() {
-  try {
-    const data = await api("/api/status");
-    paintStatus(data.room);
-  } catch {
-    $("statusText").textContent = "Servidor no disponible";
-    $("statusDot").className = "error";
-  }
+function setStatus(label, kind = "") {
+  $("statusText").textContent = label;
+  $("statusDot").className = kind;
+  const active = Boolean(room);
+  const busy = ["authenticating", "connecting"].includes(kind);
+  $("joinButton").disabled = busy;
+  $("leaveButton").disabled = !active && !joinHandle;
+  $("sendButton").disabled = !active;
+  $("chatMessage").disabled = !active;
 }
 
 function logMessage(text, error = false) {
@@ -65,66 +40,324 @@ function logMessage(text, error = false) {
   log.scrollTop = log.scrollHeight;
 }
 
-$("joinForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const button = $("joinButton");
-  button.disabled = true;
-  button.textContent = "Conectando…";
-  setMessage("Preparando identidad y conexión con HaxBall…");
-  try {
-    const result = await api("/api/room/join", {
-      method: "POST",
-      body: JSON.stringify({
-        roomLink: $("roomLink").value.trim(),
-        name: $("botName").value.trim(),
-        avatar: $("botAvatar").value.trim(),
-        country: $("botCountry").value,
-        password: $("roomPassword").value
-      })
-    });
-    setMessage(result.message || "Solicitud enviada.");
-    logMessage("ERV está intentando entrar a la sala.");
-    await refresh();
-  } catch (error) {
-    setMessage(error.message, true);
-    logMessage(error.message, true);
-  } finally {
-    button.textContent = "Entrar con ERV →";
-    await refresh();
+function roomIdFromLink(value) {
+  let url;
+  try { url = new URL(value.trim()); }
+  catch { throw new Error("Pegá un enlace válido de HaxBall."); }
+  if (!["haxball.com", "www.haxball.com"].includes(url.hostname.toLowerCase())) {
+    throw new Error("El enlace debe pertenecer a haxball.com.");
   }
-});
-
-$("leaveButton").addEventListener("click", async () => {
-  $("leaveButton").disabled = true;
-  try {
-    const result = await api("/api/room/leave", { method: "POST", body: "{}" });
-    setMessage(result.message);
-    logMessage("ERV salió de la sala.");
-    await refresh();
-  } catch (error) {
-    setMessage(error.message, true);
+  const id = url.searchParams.get("c");
+  if (!id || !/^[A-Za-z0-9_-]{5,40}$/.test(id)) {
+    throw new Error("El enlace no contiene un código de sala válido (?c=...).");
   }
-});
+  return id;
+}
 
-$("chatForm").addEventListener("submit", async (event) => {
+function describeHBError(error) {
+  if (error == null) return "";
+  const code = error.code ?? error;
+  const errorCodes = API?.Errors?.ErrorCodes || {};
+  const name = Object.keys(errorCodes).find((key) => errorCodes[key] === code);
+  if (name === "FailedHost" || Number(code) === 8) {
+    return "HaxBall no pudo conectar con el anfitrión de esa sala (error 8). Probá otra sala privada: el host puede tener un problema de conexión WebRTC.";
+  }
+  if (name === "WrongPassword" || Number(code) === 5) return "La contraseña de la sala es incorrecta.";
+  if (name === "RoomFull" || Number(code) === 4) return "La sala está llena.";
+  if (name === "RoomClosed" || Number(code) === 3) return "La sala se cerró o el enlace ya no está activo.";
+  if (name === "IncompatibleVersion" || Number(code) === 7) return "La versión de HaxBall de la sala no es compatible.";
+  if (typeof error === "string" && error.trim()) return error;
+  if (error.message) return error.message;
+  if (error.toString && error.toString() !== "[object Object]") return error.toString();
+  return "HaxBall cerró la conexión sin dar más detalles.";
+}
+
+function connectionName(state) {
+  const found = Object.entries(API?.ConnectionState || {}).find(([, value]) => value === state);
+  return found?.[0] || String(state);
+}
+
+function distance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function direction(from, to, deadzone = 9) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  return {
+    dx: Math.abs(dx) < deadzone ? 0 : Math.sign(dx),
+    dy: Math.abs(dy) < deadzone ? 0 : Math.sign(dy)
+  };
+}
+
+function predictIntercept(self, ball, opponent) {
+  const horizons = [2, 4, 6, 8, 10, 12, 16, 20];
+  const playerSpeed = 5;
+  let best = { x: ball.pos.x, y: ball.pos.y };
+  let bestCost = Infinity;
+
+  for (const ticks of horizons) {
+    const target = {
+      x: ball.pos.x + ball.speed.x * ticks,
+      y: ball.pos.y + ball.speed.y * ticks
+    };
+    const selfDistance = distance(self.pos, target);
+    const opponentDistance = distance(opponent.pos, target);
+    const reachGap = Math.max(0, selfDistance - playerSpeed * ticks);
+    const racePenalty = opponentDistance < selfDistance ? (selfDistance - opponentDistance) * 0.18 : 0;
+    const cost = reachGap + racePenalty + ticks * 0.12;
+    if (cost < bestCost) {
+      bestCost = cost;
+      best = target;
+    }
+  }
+  return best;
+}
+
+function decide(self, ball, opponent) {
+  const ownDistance = distance(self.pos, ball.pos);
+  const opponentBallDistance = distance(opponent.pos, ball.pos);
+  const target = opponentBallDistance < 52 && ownDistance > opponentBallDistance + 5
+    ? { x: opponent.pos.x + opponent.speed.x * 3, y: opponent.pos.y + opponent.speed.y * 3 }
+    : predictIntercept(self, ball, opponent);
+  const move = direction(self.pos, target);
+  return { dx: move.dx, dy: move.dy, kick: ownDistance < 34 };
+}
+
+function chooseTeamForBot(currentRoom) {
+  const myId = currentRoom.currentPlayerId;
+  const otherPlayers = (currentRoom.players || []).filter((p) => p.id !== myId && p.team?.id > 0);
+  return otherPlayers.some((p) => p.team.id === RED) ? BLUE : RED;
+}
+
+function tryAssignTeam(currentRoom) {
+  if (room !== currentRoom || currentRoom.gameState) return;
+  const me = currentRoom.currentPlayer;
+  if (me?.team?.id === 0) {
+    try {
+      currentRoom.setPlayerTeam(currentRoom.currentPlayerId, chooseTeamForBot(currentRoom));
+    } catch (error) {
+      console.warn("ERV could not choose a team:", error?.message || error);
+    }
+  }
+}
+
+function controlBot(currentRoom) {
+  if (room !== currentRoom) return;
+
+  try {
+    const me = currentRoom.currentPlayer;
+    if (!me) return;
+
+    if (me.team?.id === 0) {
+      if (!currentRoom.gameState) tryAssignTeam(currentRoom);
+      return;
+    }
+
+    if (me.team?.id !== RED && me.team?.id !== BLUE) return;
+    if (!currentRoom.gameState) {
+      if (lastKey !== 0) {
+        currentRoom.setKeyState(0);
+        lastKey = 0;
+      }
+      return;
+    }
+
+    tickCounter += 1;
+    if (tickCounter % 2 !== 0) return;
+
+    currentRoom.extrapolate(20);
+    const self = currentRoom.getPlayerDisc(currentRoom.currentPlayerId, true);
+    const ball = currentRoom.getBall(true);
+    const enemy = (currentRoom.players || []).find((p) =>
+      p.id !== currentRoom.currentPlayerId && p.team?.id > 0 && p.team.id !== me.team.id
+    );
+    if (!self?.pos || !self?.speed || !ball?.pos || !ball?.speed || !enemy) return;
+
+    const opponent = currentRoom.getPlayerDisc(enemy.id, true);
+    if (!opponent?.pos || !opponent?.speed) return;
+
+    const action = decide(self, ball, opponent);
+    const key = API.Utils.keyState(action.dx, action.dy, action.kick);
+    if (key !== lastKey) {
+      currentRoom.setKeyState(key);
+      lastKey = key;
+    }
+  } catch (error) {
+    console.error("ERV browser bot control error:", error);
+    setMessage("Error del control de ERV: " + (error.message || "sin detalles"), true);
+  }
+}
+
+function leaveRoom() {
+  sessionId += 1;
+  const oldRoom = room;
+  const oldHandle = joinHandle;
+  room = null;
+  joinHandle = null;
+  lastKey = -1;
+  if (oldRoom?.leave) {
+    try { oldRoom.leave(); } catch { /* Already disconnected. */ }
+  } else if (oldHandle?.cancel) {
+    try { oldHandle.cancel(); } catch { /* Join already ended. */ }
+  }
+  setStatus("Desconectado");
+  setMessage("ERV salió de la sala.");
+}
+
+async function joinRoom(event) {
   event.preventDefault();
+  let id;
+  try { id = roomIdFromLink($("roomLink").value); }
+  catch (error) {
+    setMessage(error.message, true);
+    return;
+  }
+
+  if (!API?.Room || !API?.Utils) {
+    setMessage("No se pudo cargar la biblioteca de HaxBall. Recargá la página e intentá otra vez.", true);
+    return;
+  }
+
+  leaveRoom();
+  const thisSession = ++sessionId;
+  const name = $("botName").value.trim().slice(0, 25) || "ERV";
+  const avatar = $("botAvatar").value.trim().slice(0, 3);
+  const country = $("botCountry").value;
+  const password = $("roomPassword").value.slice(0, 80);
+
+  setStatus("Preparando identidad…", "authenticating");
+  setMessage("Generando identidad del jugador desde este navegador…");
+
+  try {
+    const [, authObj] = await API.Utils.generateAuth();
+    if (thisSession !== sessionId) return;
+
+    setStatus("Conectando a HaxBall…", "connecting");
+    const handle = API.Room.join(
+      { id, password: password || null, authObj },
+      {
+        storage: {
+          crappy_router: true,
+          player_name: name,
+          avatar: avatar || null,
+          geo: { flag: country }
+        },
+        onConnInfo: (state, extraInfo) => {
+          if (thisSession !== sessionId) return;
+          const label = connectionName(state);
+          if (state === API.ConnectionState.ConnectionFailed) {
+            const detail = describeHBError(extraInfo) || "HaxBall no pudo completar la conexión.";
+            setMessage(detail, true);
+            setStatus("Conexión fallida", "error");
+            logMessage(detail, true);
+          } else {
+            const labels = {
+              TryingReverseConnection: "Probando ruta alternativa…",
+              ConnectingToMaster: "Conectando con HaxBall…",
+              ConnectingToPeer: "Conectando con el anfitrión…",
+              AwaitingState: "Recibiendo estado de la sala…",
+              Active: "Conexión WebRTC activa"
+            };
+            setMessage(labels[label] || "Estado de conexión: " + label);
+          }
+        },
+        onOpen: (joinedRoom) => {
+          if (thisSession !== sessionId) {
+            joinedRoom.leave();
+            return;
+          }
+          room = joinedRoom;
+          joinHandle = null;
+          tickCounter = 0;
+          lastKey = -1;
+          joinedRoom.onGameTick = () => controlBot(joinedRoom);
+          setStatus("Conectado a la sala", "online");
+          setMessage("ERV entró en " + (joinedRoom.name || "la sala") + ". Dejá esta pestaña abierta mientras juega.");
+          logMessage("ERV se unió a " + (joinedRoom.name || "la sala") + ".");
+          setTimeout(() => tryAssignTeam(joinedRoom), 700);
+        },
+        onClose: (error) => {
+          if (thisSession !== sessionId) return;
+          room = null;
+          joinHandle = null;
+          lastKey = -1;
+          const detail = describeHBError(error);
+          if (error != null) {
+            setStatus("Conexión cerrada", "error");
+            setMessage(detail, true);
+            logMessage(detail, true);
+          } else {
+            setStatus("Desconectado");
+            setMessage("ERV salió de la sala.");
+          }
+        }
+      }
+    );
+
+    if (thisSession === sessionId) {
+      joinHandle = handle && typeof handle.cancel === "function" ? handle : null;
+      $("leaveButton").disabled = false;
+      setMessage("Se inició la conexión. Esperando respuesta del anfitrión…");
+    }
+  } catch (error) {
+    if (thisSession !== sessionId) return;
+    const detail = error?.message || String(error) || "No se pudo conectar.";
+    setStatus("Error de conexión", "error");
+    setMessage(detail, true);
+    logMessage(detail, true);
+  }
+}
+
+function sendChat(event) {
+  event.preventDefault();
+  if (!room) {
+    setMessage("Primero conectá ERV a una sala.", true);
+    return;
+  }
   const input = $("chatMessage");
   const message = input.value.trim();
   if (!message) return;
-  $("sendButton").disabled = true;
+  if (message.length > 140) {
+    logMessage("El mensaje supera los 140 caracteres.", true);
+    return;
+  }
+  const now = Date.now();
+  if (now - lastChatAt < 900) {
+    logMessage("Esperá un momento antes de enviar otro mensaje.", true);
+    return;
+  }
   try {
-    const result = await api("/api/room/chat", {
-      method: "POST",
-      body: JSON.stringify({ message })
-    });
-    logMessage("ERV: " + result.text);
+    room.sendChat(message);
+    lastChatAt = now;
+    logMessage("ERV: " + message);
     input.value = "";
   } catch (error) {
-    logMessage(error.message, true);
-  } finally {
-    await refresh();
+    logMessage(error?.message || "No se pudo enviar el mensaje.", true);
   }
-});
+}
 
-refresh();
-setInterval(refresh, 3000);
+function initializeHaxBall() {
+  try {
+    if (typeof window.abcHaxballAPI !== "function") {
+      throw new Error("No cargó la biblioteca de HaxBall (API).");
+    }
+    const socketProtocol = location.protocol === "https:" ? "wss:" : "ws:";
+    API = window.abcHaxballAPI(window, {
+      proxy: {
+        WebSocketUrl: socketProtocol + "//" + location.host + "/",
+        HttpUrl: location.origin + "/rs/"
+      }
+    });
+    setStatus("Desconectado");
+    setMessage("Pegá el enlace de una sala para conectar ERV.");
+  } catch (error) {
+    setStatus("Error al iniciar", "error");
+    setMessage(error.message || "No se pudo iniciar el cliente HaxBall.", true);
+  }
+}
+
+$("joinForm").addEventListener("submit", joinRoom);
+$("leaveButton").addEventListener("click", leaveRoom);
+$("chatForm").addEventListener("submit", sendChat);
+initializeHaxBall();
