@@ -1,0 +1,14 @@
+[project]
+name = "erv-haxball-1v1"
+version = "0.1.0"
+description = "ERV 1v1 HaxBall reinforcement learning trainer"
+requires-python = ">=3.12"
+dependencies = [
+  "haxballgym>=1.0.1,<2.0.0",
+  "numpy>=1.26",
+  "torch>=2.2"
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
