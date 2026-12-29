@@ -1,0 +1,136 @@
+name: Train ERV 1v1
+
+on:
+  workflow_dispatch:
+    inputs:
+      iters:
+        description: PPO iterations
+        required: true
+        default: "500"
+        type: string
+      envs:
+        description: Parallel 1v1 matches
+        required: true
+        default: "64"
+        type: string
+      stadium:
+        description: Training stadium
+        required: true
+        default: classic
+        type: choice
+        options:
+          - classic
+  schedule:
+    - cron: "0 3 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: erv-1v1-training
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      ERV_ITERS: ${{ github.event.inputs.iters || '500' }}
+      ERV_ENVS: ${{ github.event.inputs.envs || '64' }}
+      ERV_STADIUM: ${{ github.event.inputs.stadium || 'classic' }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install simulator and training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "haxballgym==1.0.1" "numpy>=1.26"
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Restore previous error memory
+        run: |
+          mkdir -p models
+          curl --fail --silent --show-error \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/model-registry/models/error-memory.jsonl" \
+            --output models/error-memory.jsonl || touch models/error-memory.jsonl
+
+      - name: Train 1v1 self-play policy
+        run: |
+          python trainer/train.py \
+            --iters "$ERV_ITERS" \
+            --envs "$ERV_ENVS" \
+            --stadium "$ERV_STADIUM" \
+            --eval-games 128 \
+            --eval-every 100 \
+            --out models
+
+      - name: Export model for live HaxBall room
+        run: |
+          python trainer/export_policy.py \
+            --checkpoint models/model.pt \
+            --meta models/meta.json \
+            --out models/policy.json
+
+      - name: Run final 1v1 evaluation
+        run: |
+          python trainer/evaluate.py \
+            --checkpoint models/model.pt \
+            --meta models/meta.json \
+            --games 256 \
+            --steps 600 \
+            --stadium "$ERV_STADIUM" \
+            --out models/evaluation.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          metrics_path = Path("models/metrics.json")
+          metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else {}
+          metrics["final_evaluation"] = json.loads(Path("models/evaluation.json").read_text())
+          metrics["version"] = json.loads(Path("models/meta.json").read_text()).get("version", "unknown")
+          metrics["errors_recorded"] = sum(1 for line in Path("models/error-memory.jsonl").read_text().splitlines() if line.strip()) if Path("models/error-memory.jsonl").exists() else 0
+          metrics_path.write_text(json.dumps(metrics, indent=2))
+          PY
+
+      - name: Preserve trained model in isolated model-registry branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin model-registry || true
+          if git show-ref --verify --quiet refs/remotes/origin/model-registry; then
+            git worktree add --detach /tmp/erv-model-registry origin/model-registry
+          else
+            git worktree add --detach /tmp/erv-model-registry HEAD
+            git -C /tmp/erv-model-registry switch --orphan model-registry
+            git -C /tmp/erv-model-registry rm -rf . || true
+            git -C /tmp/erv-model-registry clean -fdx
+          fi
+          rm -rf /tmp/erv-model-registry/models
+          mkdir -p /tmp/erv-model-registry/models
+          cp -a models/. /tmp/erv-model-registry/models/
+          git -C /tmp/erv-model-registry add -A
+          git -C /tmp/erv-model-registry commit -m "Publish ERV 1v1 model $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git -C /tmp/erv-model-registry push origin HEAD:refs/heads/model-registry
+
+      - name: Upload training report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: erv-1v1-training-report
+          path: |
+            models/metrics.json
+            models/evaluation.json
+            models/meta.json
+            models/error-memory.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
