@@ -22,8 +22,8 @@ def chase_actions(state, player_index: int) -> np.ndarray:
 
 
 @torch.no_grad()
-def evaluate(checkpoint: str, games: int, steps: int, stadium: str | None) -> dict:
-    meta = json.loads(Path("models/meta.json").read_text(encoding="utf-8"))
+def evaluate(checkpoint: str, games: int, steps: int, stadium: str | None, meta_path: str) -> dict:
+    meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
     model = Policy(meta["obs_dim"], meta["n_acts"], meta.get("hidden", 256))
     model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True))
     model.eval()
@@ -70,8 +70,9 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=400)
     parser.add_argument("--stadium", default="classic")
     parser.add_argument("--out", default="models/evaluation.json")
+    parser.add_argument("--meta", default="models/meta.json")
     args = parser.parse_args()
-    result = evaluate(args.checkpoint, args.games, args.steps, args.stadium)
+    result = evaluate(args.checkpoint, args.games, args.steps, args.stadium, args.meta)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result, indent=2))
