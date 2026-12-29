@@ -87,7 +87,7 @@
         <div><p class="eyebrow">APRENDIZAJE POR DEMOSTRACIÓN</p><h2>Enseñarle tus jugadas</h2></div>
         <span class="version" id="demoState">Aprendizaje pausado</span>
       </div>
-      <p class="message">Jugá 1v1 contra ERV. Grabá una secuencia que te haya salido bien y guardala como positiva. Solo se conservan las secuencias que aceptes; descartá las que tengan errores.</p>
+      <p class="message">ERV observa el partido automáticamente. Analiza movimientos, control, ataque y defensa; registra situaciones favorables y errores para evitar repetir decisiones parecidas. No necesitás iniciar ni guardar grabaciones.</p>
       <div class="demo-actions">
         <button class="primary" id="demoStart" type="button" disabled>Grabar jugada buena</button>
         <button class="secondary" id="demoSave" type="button" disabled>Guardar jugada buena</button>
@@ -96,8 +96,8 @@
         <button class="secondary" id="demoImport" type="button">Importar respaldo</button>
         <input id="demoImportFile" type="file" accept="application/json,.json" hidden>
       </div>
-      <p class="ai-stats" id="demoCount">0 ejemplos positivos guardados</p>
-      <p class="message" id="demoMessage" aria-live="polite">Conectá ERV para empezar a grabar tus movimientos.</p>
+      <p class="ai-stats" id="demoCount">0 aciertos · 0 errores analizados</p>
+      <p class="message" id="demoMessage" aria-live="polite">El aprendizaje automático comienza al conectar ERV y empezar el partido.</p>
     </section>
 
     <section class="card chat-card">
