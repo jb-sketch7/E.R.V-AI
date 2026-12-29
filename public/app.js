@@ -35,6 +35,9 @@ function paintStatus(room) {
     setMessage("Conectado a " + (room.roomName || "la sala") + (identity ? " — " + identity : ""));
   } else if (state === "error" && room.lastError) {
     setMessage(room.lastError, true);
+  } else if (state === "connecting" && room.connectionInfo?.name) {
+    setMessage("Estado de red: " + room.connectionInfo.name +
+      (room.connectionInfo.detail ? " — " + room.connectionInfo.detail : ""));
   }
 }
 
@@ -84,6 +87,7 @@ $("joinForm").addEventListener("submit", async (event) => {
     await refresh();
   } catch (error) {
     setMessage(error.message, true);
+    logMessage(error.message, true);
   } finally {
     button.textContent = "Entrar con ERV →";
     await refresh();
