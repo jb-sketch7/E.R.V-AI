@@ -1,0 +1,11 @@
+{
+  "games": 256,
+  "wins": 256,
+  "losses": 0,
+  "draws": 0,
+  "win_rate": 1.0,
+  "net_goals": 3840,
+  "goals_for": 3840,
+  "goals_against": 0,
+  "stadium": "classic"
+}

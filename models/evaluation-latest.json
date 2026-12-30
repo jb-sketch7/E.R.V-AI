@@ -1,0 +1,17 @@
+{
+  "games": 128,
+  "wins": 128,
+  "losses": 0,
+  "draws": 0,
+  "goals_for": 1280,
+  "goals_against": 0,
+  "net_goals": 1280,
+  "win_rate": 1.0,
+  "stadium": "classic",
+  "opponent": "scripted_chase_reference",
+  "version": "erv-1v1-500",
+  "iterations": 500,
+  "errors_recorded": 1429,
+  "training_mode": "ppo_self_play_snapshot_pool",
+  "elapsed_seconds": 86.79
+}

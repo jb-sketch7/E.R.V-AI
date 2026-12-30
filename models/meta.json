@@ -1,0 +1,17 @@
+{
+  "version": "erv-1v1-100",
+  "obs_dim": 16,
+  "n_acts": [
+    3,
+    3,
+    2
+  ],
+  "hidden": 256,
+  "pos_coef": [
+    0.002380952380952381,
+    0.005
+  ],
+  "goal_x": 370,
+  "stadium": "classic",
+  "training_mode": "ppo_self_play_snapshot_pool"
+}
