@@ -11,9 +11,9 @@
   "opponent": "scripted_chase_reference",
   "version": "erv-1v1-100",
   "iterations": 100,
-  "errors_recorded": 2858,
+  "errors_recorded": 4287,
   "training_mode": "ppo_self_play_snapshot_pool",
-  "elapsed_seconds": 15.75,
+  "elapsed_seconds": 15.88,
   "final_evaluation": {
     "games": 256,
     "wins": 256,
